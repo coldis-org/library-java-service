@@ -1,0 +1,190 @@
+package org.coldis.library.service.jms;
+
+import java.time.Duration;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.jms.annotation.JmsListener;
+import org.springframework.jms.core.JmsTemplate;
+import org.springframework.jms.support.converter.MessageConverter;
+import org.springframework.stereotype.Component;
+
+import jakarta.jms.JMSException;
+import jakarta.jms.Message;
+
+/**
+ * Manual drain for a lagged trigger queue (off unless
+ * {@value #ENABLED_PROPERTY} is true): messages moved by hand into the dedup
+ * queue ({@code org.coldis.library.service.jms.dedup-queue.queue}, the Artemis
+ * console's "move messages") go back to the queue they came from, once per key
+ * and spread over time.
+ *
+ * Artemis stamps each moved message with its origin
+ * ({@value #ORIGIN_ADDRESS_PROPERTY}). The listener reads it, the message's
+ * stale-filter key and its payload, and re-posts the payload to the origin
+ * through the regular sender:
+ * <ul>
+ * <li>with the stale-filter key as the send throttle key, for
+ * {@code throttle-interval}: later copies of the same key to the same origin
+ * are dropped at send (the dedup). The throttle is synchronized across
+ * instances ({@link JmsMessage#getThrottleSynchronized()}) unless
+ * {@code synchronized} is false;</li>
+ * <li>with a random delay of up to {@code spread}: the survivors reach the
+ * origin spread over the window, not as one burst;</li>
+ * <li>keeping the stale-filter key, so the origin's own filter still
+ * applies.</li>
+ * </ul>
+ *
+ * Only for trigger messages whose consumer re-reads current state: a dropped
+ * copy is never replayed. Messages without a stale-filter key go back spread
+ * but not deduplicated. A message without an origin fails (it was not moved
+ * there by Artemis) and follows the broker's redelivery and dead-letter policy.
+ *
+ * The listener consumes the queue on one broker (its container factory is
+ * {@code container-factory}); a service with more brokers adds a listener per
+ * broker calling {@link #repost(Message, JmsTemplate)} with that broker's
+ * template.
+ */
+@Component
+@ConditionalOnProperty(
+		name = JmsDedupQueueServiceComponent.ENABLED_PROPERTY,
+		havingValue = "true"
+)
+public class JmsDedupQueueServiceComponent {
+
+	/**
+	 * Logger.
+	 */
+	private static final Logger LOGGER = LoggerFactory.getLogger(JmsDedupQueueServiceComponent.class);
+
+	/**
+	 * Properties prefix.
+	 */
+	public static final String PROPERTIES_PREFIX = "org.coldis.library.service.jms.dedup-queue";
+
+	/**
+	 * Enabled property (off by default).
+	 */
+	public static final String ENABLED_PROPERTY = JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".enabled";
+
+	/**
+	 * Property Artemis sets on a moved message with the address it was moved
+	 * from.
+	 */
+	public static final String ORIGIN_ADDRESS_PROPERTY = "_AMQ_ORIG_ADDRESS";
+
+	/**
+	 * How long a key re-posted to an origin drops its later copies. It should
+	 * cover the time a moved chunk takes to drain through the dedup queue. Each
+	 * key held costs memory on every instance until the interval passes, so drain
+	 * a large backlog in chunks rather than raising it far.
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".throttle-interval:PT2H}")
+	private Duration throttleInterval;
+
+	/**
+	 * Maximum random delay of each re-post: the window the survivors are spread
+	 * over.
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".spread:PT1H}")
+	private Duration spread;
+
+	/**
+	 * If the dedup is synchronized across instances (the synchronized send
+	 * throttle; local per instance otherwise, or when there is none).
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".synchronized:true}")
+	private boolean throttleSynchronized;
+
+	/**
+	 * Converter the listeners use, to read the moved payload back as its own
+	 * type.
+	 */
+	@Autowired
+	@Qualifier("enhancedJmsMessageConverter")
+	private MessageConverter messageConverter;
+
+	/**
+	 * JMS template of the broker the listener consumes from.
+	 */
+	@Autowired
+	private JmsTemplate jmsTemplate;
+
+	/**
+	 * JMS template helper (applies the send throttle).
+	 */
+	@Autowired
+	private JmsTemplateHelper jmsTemplateHelper;
+
+	/**
+	 * The re-post of a moved message: its payload to its origin, deduplicated by
+	 * its stale-filter key (when it has one) and spread over the window.
+	 *
+	 * @param  origin               Address the message was moved from.
+	 * @param  payload              Message payload.
+	 * @param  staleFilterKey       Stale-filter key, or null.
+	 * @param  throttleInterval     How long a key drops its later copies.
+	 * @param  spread               Maximum random delay.
+	 * @param  throttleSynchronized If the dedup is synchronized across instances.
+	 * @return                      The message to send.
+	 */
+	public static JmsMessage<Object> buildRepost(
+			final String origin,
+			final Object payload,
+			final String staleFilterKey,
+			final Duration throttleInterval,
+			final Duration spread,
+			final boolean throttleSynchronized) {
+		final JmsMessage<Object> repost = new JmsMessage<>().withDestination(origin).withMessage(payload).withStaleFilterKey(staleFilterKey)
+				.withRandomDelay(spread);
+		if (staleFilterKey != null) {
+			repost.withThrottleKey(staleFilterKey).withThrottleInterval(throttleInterval).withThrottleSynchronized(throttleSynchronized);
+		}
+		return repost;
+	}
+
+	/**
+	 * Re-posts one moved message to its origin, through the template of the
+	 * broker it was moved on.
+	 *
+	 * @param  message      Moved message.
+	 * @param  template     Template of the broker the message is on.
+	 * @throws JMSException If the message cannot be read.
+	 */
+	public void repost(
+			final Message message,
+			final JmsTemplate template) throws JMSException {
+		final String origin = message.getStringProperty(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY);
+		if (origin == null) {
+			throw new IllegalStateException("Message " + message.getJMSMessageID() + " has no " + JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY
+					+ ": only messages moved by Artemis can be routed back.");
+		}
+		final String staleFilterKey = (message.propertyExists(JmsMessage.STALE_FILTER_KEY_PROPERTY)
+				? message.getStringProperty(JmsMessage.STALE_FILTER_KEY_PROPERTY)
+				: null);
+		this.jmsTemplateHelper.send(template, JmsDedupQueueServiceComponent.buildRepost(origin, this.messageConverter.fromMessage(message), staleFilterKey,
+				this.throttleInterval, this.spread, this.throttleSynchronized));
+		JmsDedupQueueServiceComponent.LOGGER.debug("Re-posted (unless throttled) a moved message to {} with key {}.", origin, staleFilterKey);
+	}
+
+	/**
+	 * Dedup queue listener.
+	 *
+	 * @param  message      Moved message.
+	 * @throws JMSException If the message cannot be read.
+	 */
+	@JmsListener(
+			destination = "${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".queue:dedup}",
+			containerFactory = "${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".container-factory:jmsListenerContainerFactory}",
+			concurrency = "${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".concurrency:1}"
+	)
+	public void dedupAsync(
+			final Message message) throws JMSException {
+		this.repost(message, this.jmsTemplate);
+	}
+
+}

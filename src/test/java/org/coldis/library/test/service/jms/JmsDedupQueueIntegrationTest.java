@@ -1,0 +1,129 @@
+package org.coldis.library.test.service.jms;
+
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Random;
+
+import org.coldis.library.service.jms.JmsDedupQueueServiceComponent;
+import org.coldis.library.service.jms.JmsMessage;
+import org.coldis.library.service.jms.JmsTemplateHelper;
+import org.coldis.library.test.StartTestWithContainerExtension;
+import org.coldis.library.test.TestHelper;
+import org.coldis.library.test.TestWithContainer;
+import org.coldis.library.test.service.ContainerTestHelper;
+import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.jms.core.JmsTemplate;
+
+/**
+ * Manual dedup queue, through the real broker: what an Artemis move produces
+ * (messages on the dedup queue carrying their origin) goes back to the origin
+ * once per stale-filter key.
+ */
+@TestWithContainer(reuse = true, stopDelay = ContainerTestHelper.CONTAINER_STOP_DELAY_SECONDS)
+@ExtendWith(StartTestWithContainerExtension.class)
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@DisplayName("Dedup queue")
+public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
+
+	/**
+	 * Random.
+	 */
+	private static final Random RANDOM = new Random();
+
+	/**
+	 * JMS template.
+	 */
+	@Autowired
+	private JmsTemplate jmsTemplate;
+
+	/**
+	 * JMS template helper.
+	 */
+	@Autowired
+	private JmsTemplateHelper jmsTemplateHelper;
+
+	/**
+	 * Sends a message to the dedup queue as an Artemis move would leave it.
+	 *
+	 * @param payload Payload.
+	 * @param key     Stale-filter key, or null.
+	 */
+	private void moveToDedupQueue(
+			final String payload,
+			final String key) {
+		final Map<String, Object> properties = new HashMap<>();
+		properties.put(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, JmsDedupQueueTestListener.ORIGIN_QUEUE);
+		this.jmsTemplateHelper.send(this.jmsTemplate,
+				new JmsMessage<String>().withDestination("dedup/test").withStaleFilterKey(key).withProperties(properties).withMessage(payload));
+	}
+
+	/**
+	 * Received messages of this run.
+	 *
+	 * @param  run Run prefix.
+	 * @return     The messages.
+	 */
+	private static List<String> receivedOf(
+			final String run) {
+		return JmsDedupQueueTestListener.getReceivedMessages().stream().filter(message -> message.startsWith(run)).toList();
+	}
+
+	/**
+	 * Tests that moved messages go back to their origin once per stale-filter
+	 * key, and unkeyed ones every time.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Moved messages go back to their origin once per stale-filter key")
+	public void testRoutesBackOncePerKey() throws Exception {
+		final String run = "run-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
+		this.moveToDedupQueue(run + "first", run + "first");
+		this.moveToDedupQueue(run + "first", run + "first");
+		this.moveToDedupQueue(run + "first", run + "first");
+		this.moveToDedupQueue(run + "second", run + "second");
+		this.moveToDedupQueue(run + "unkeyed", null);
+		this.moveToDedupQueue(run + "unkeyed", null);
+
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> messages.size() >= 4,
+				TestHelper.VERY_LONG_WAIT, TestHelper.SHORT_WAIT));
+		// Nothing more arrives: the two later copies of "first" were dropped at send.
+		Assertions.assertFalse(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> messages.size() > 4,
+				TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT));
+		final List<String> received = JmsDedupQueueIntegrationTest.receivedOf(run);
+		Assertions.assertEquals(1, received.stream().filter((run + "first")::equals).count());
+		Assertions.assertEquals(1, received.stream().filter((run + "second")::equals).count());
+		Assertions.assertEquals(2, received.stream().filter((run + "unkeyed")::equals).count());
+	}
+
+	/**
+	 * Tests the re-post a keyed and an unkeyed message get.
+	 */
+	@Test
+	@DisplayName("A keyed re-post is throttled by its key and spread; an unkeyed one only spread")
+	public void testBuildRepost() {
+		final JmsMessage<Object> keyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, "42", Duration.ofHours(2), Duration.ofHours(1), true);
+		Assertions.assertEquals("origin", keyed.getDestination());
+		Assertions.assertEquals(42L, keyed.getMessage());
+		Assertions.assertEquals("42", keyed.getStaleFilterKey());
+		Assertions.assertEquals("42", keyed.getThrottleKey());
+		Assertions.assertEquals(Duration.ofHours(2), keyed.getThrottleInterval());
+		Assertions.assertEquals(Boolean.TRUE, keyed.getThrottleSynchronized());
+		Assertions.assertEquals(Duration.ofHours(1), keyed.getRandomDelay());
+
+		final JmsMessage<Object> unkeyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, null, Duration.ofHours(2), Duration.ofHours(1), true);
+		Assertions.assertNull(unkeyed.getThrottleKey());
+		Assertions.assertNull(unkeyed.getThrottleInterval());
+		Assertions.assertNull(unkeyed.getThrottleSynchronized());
+		Assertions.assertEquals(Duration.ofHours(1), unkeyed.getRandomDelay());
+	}
+
+}

@@ -49,6 +49,9 @@ public class SynchronizedJmsSendThrottleTest {
 	@DisplayName("An interval below 1 ms is raised to 1 ms")
 	public void testSubMillisecondIntervalIsRaised() {
 		final SynchronizedJmsSendThrottle throttle = SynchronizedJmsSendThrottleTest.createThrottle();
+		// Without the raise, the synchronized throttle rejects the interval (IllegalArgumentException).
+		// The raised 1 ms itself is not asserted: the throttle runs on wall-clock millis, so a second
+		// call may already be past it.
 		Assertions.assertNotNull(throttle.tryAcquire("destination\u0000key", Duration.ofNanos(10)));
 	}
 
