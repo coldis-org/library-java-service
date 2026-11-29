@@ -145,9 +145,12 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		final String run = "run-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
 		final double skippedBefore = this.skippedSendsTo(JmsDedupQueueTestListener.ORIGIN_QUEUE);
 		// Distinct payloads with the same key: exactly one of them survives.
-		this.moveToDedupQueue(run + "first-1", run + "first");
-		this.moveToDedupQueue(run + "first-2", run + "first");
-		this.moveToDedupQueue(run + "first-3", run + "first");
+		// Posted "in the future", so the stale filter can never supersede them: only the throttle may drop
+		// them (the old-copies test covers the stale filter dropping copies).
+		final long notStale = System.currentTimeMillis() + Duration.ofHours(1).toMillis();
+		this.moveToDedupQueue(run + "first-1", run + "first", notStale);
+		this.moveToDedupQueue(run + "first-2", run + "first", notStale);
+		this.moveToDedupQueue(run + "first-3", run + "first", notStale);
 		this.moveToDedupQueue(run + "second", run + "second");
 		this.moveToDedupQueue(run + "unkeyed", null);
 		this.moveToDedupQueue(run + "unkeyed", null);
@@ -163,7 +166,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		// the stale filter, and the key is held by the synchronized throttle.
 		Assertions.assertEquals(2.0, this.skippedSendsTo(JmsDedupQueueTestListener.ORIGIN_QUEUE) - skippedBefore);
 		Assertions.assertNull(this.synchronizedThrottle.tryAcquire(SynchronizedJmsSendThrottleConfiguration.THROTTLE_NAME,
-				JmsDedupQueueTestListener.ORIGIN_QUEUE + "\u0000" + run + "first", Duration.ofHours(2)));
+				JmsDedupQueueTestListener.ORIGIN_QUEUE + "\u0000" + JmsDedupQueueServiceComponent.THROTTLE_KEY_PREFIX + run + "first", Duration.ofHours(2)));
 		Assertions.assertEquals(1, received.stream().filter((run + "second")::equals).count());
 		Assertions.assertEquals(2, received.stream().filter((run + "unkeyed")::equals).count());
 	}
@@ -202,7 +205,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		Assertions.assertEquals("origin", keyed.getDestination());
 		Assertions.assertEquals(42L, keyed.getMessage());
 		Assertions.assertEquals("42", keyed.getStaleFilterKey());
-		Assertions.assertEquals("42", keyed.getThrottleKey());
+		Assertions.assertEquals(JmsDedupQueueServiceComponent.THROTTLE_KEY_PREFIX + "42", keyed.getThrottleKey());
 		Assertions.assertEquals(Duration.ofHours(2), keyed.getThrottleInterval());
 		Assertions.assertEquals(Boolean.TRUE, keyed.getThrottleSynchronized());
 		Assertions.assertEquals(Duration.ofHours(1), keyed.getRandomDelay());
@@ -216,11 +219,11 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		// Without a stale-filter key, the last-value key dedups (and is kept on the re-post).
 		final JmsMessage<Object> lastValueKeyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, null, "lv-42", Duration.ofHours(2),
 				Duration.ofHours(1), true);
-		Assertions.assertEquals("lv-42", lastValueKeyed.getThrottleKey());
+		Assertions.assertEquals(JmsDedupQueueServiceComponent.THROTTLE_KEY_PREFIX + "lv-42", lastValueKeyed.getThrottleKey());
 		Assertions.assertEquals("lv-42", lastValueKeyed.getLastValueKey());
 		Assertions.assertNull(lastValueKeyed.getStaleFilterKey());
 		// With both, the stale-filter key dedups.
-		Assertions.assertEquals("42",
+		Assertions.assertEquals(JmsDedupQueueServiceComponent.THROTTLE_KEY_PREFIX + "42",
 				JmsDedupQueueServiceComponent.buildRepost("origin", 42L, "42", "lv-42", Duration.ofHours(2), Duration.ofHours(1), true).getThrottleKey());
 	}
 

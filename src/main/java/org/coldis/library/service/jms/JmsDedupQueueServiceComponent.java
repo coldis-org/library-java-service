@@ -33,7 +33,8 @@ import jakarta.jms.Message;
  * through the regular sender:
  * <ul>
  * <li>with its key (the stale-filter key, or else the last-value key; none
- * means no dedup) as the send throttle key, for
+ * means no dedup), namespaced by {@value #THROTTLE_KEY_PREFIX}, as the send
+ * throttle key, for
  * {@code throttle-interval}: later copies of the same key to the same origin
  * are dropped at send (the dedup). The throttle is synchronized across
  * instances ({@link JmsMessage#getThrottleSynchronized()}) unless
@@ -103,6 +104,13 @@ public class JmsDedupQueueServiceComponent {
 	 * no stale-filter key).
 	 */
 	public static final String LAST_VALUE_KEY_PROPERTY = "_AMQ_LVQ_NAME";
+
+	/**
+	 * Namespace of the drain's send throttle keys, so they never collide with a
+	 * producer throttling the same destination by the same key (whose own
+	 * interval would otherwise be overridden by the drain's).
+	 */
+	public static final String THROTTLE_KEY_PREFIX = "dedup-queue:";
 
 	/**
 	 * How long a key re-posted to an origin drops its later copies. It should
@@ -211,7 +219,8 @@ public class JmsDedupQueueServiceComponent {
 				.withLastValueKey(lastValueKey).withRandomDelay(spread);
 		final String dedupKey = (staleFilterKey != null ? staleFilterKey : lastValueKey);
 		if (dedupKey != null) {
-			repost.withThrottleKey(dedupKey).withThrottleInterval(throttleInterval).withThrottleSynchronized(throttleSynchronized);
+			repost.withThrottleKey(JmsDedupQueueServiceComponent.THROTTLE_KEY_PREFIX + dedupKey).withThrottleInterval(throttleInterval)
+					.withThrottleSynchronized(throttleSynchronized);
 		}
 		return repost;
 	}
