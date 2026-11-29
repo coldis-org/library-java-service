@@ -1,6 +1,5 @@
 package org.coldis.library.test.service.jms;
 
-import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -84,7 +83,27 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	private void moveToDedupQueue(
 			final String payload,
 			final String key) {
+		this.moveToDedupQueue(payload, key, null);
+	}
+
+	/**
+	 * Sends a message to the dedup queue as an Artemis move would leave it,
+	 * posted at the given wall-clock time (as a message that waited in a lagged
+	 * queue keeps its original posting time).
+	 *
+	 * @param payload  Payload.
+	 * @param key      Stale-filter key, or null.
+	 * @param postedAt Wall-clock epoch millis the message was posted at, or null
+	 *                     for now.
+	 */
+	private void moveToDedupQueue(
+			final String payload,
+			final String key,
+			final Long postedAt) {
 		final Map<String, Object> properties = new HashMap<>();
+		if (postedAt != null) {
+			properties.put(JmsMessage.STALE_FILTER_POSTED_AT_PROPERTY, postedAt);
+		}
 		properties.put(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, JmsDedupQueueTestListener.ORIGIN_QUEUE);
 		properties.put("payloadKey", payload);
 		this.jmsTemplateHelper.send(this.jmsTemplate,
@@ -173,26 +192,46 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 
 
 	/**
-	 * A minimal moved message: only the properties the dedup queue reads.
+	 * A real JMS message with the given string properties, as a moved message
+	 * would carry them.
 	 *
 	 * @param  properties String properties.
 	 * @return            The message.
 	 */
-	private static Message movedMessage(
+	private Message movedMessage(
 			final Map<String, String> properties) {
-		return (Message) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] { Message.class }, (proxy, method, arguments) -> {
-			Object result = null;
-			if ("getStringProperty".equals(method.getName())) {
-				result = properties.get(arguments[0]);
+		return this.jmsTemplate.execute(session -> {
+			final Message message = session.createTextMessage("refused");
+			for (final Map.Entry<String, String> property : properties.entrySet()) {
+				message.setStringProperty(property.getKey(), property.getValue());
 			}
-			else if ("propertyExists".equals(method.getName())) {
-				result = properties.containsKey(arguments[0]);
-			}
-			else if ("getJMSMessageID".equals(method.getName())) {
-				result = "test-message";
-			}
-			return result;
+			return message;
 		});
+	}
+
+	/**
+	 * Tests that old copies of a key, as a real drain moves them (posted long
+	 * before they are processed), still go back once. Which mechanism drops the
+	 * later copies does not matter here: the stale filter on the dedup listener
+	 * (the first copy's key was processed after they were posted) or the send
+	 * throttle.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Old copies of a key, as a real drain moves them, go back once")
+	public void testRoutesBackOncePerKeyForOldCopies() throws Exception {
+		final String run = "old-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
+		final long anHourAgo = System.currentTimeMillis() - Duration.ofHours(1).toMillis();
+		this.moveToDedupQueue(run + "copy-1", run + "key", anHourAgo);
+		this.moveToDedupQueue(run + "copy-2", run + "key", anHourAgo + 1);
+		this.moveToDedupQueue(run + "copy-3", run + "key", anHourAgo + 2);
+
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> !messages.isEmpty(),
+				TestHelper.VERY_LONG_WAIT, TestHelper.SHORT_WAIT));
+		Assertions.assertFalse(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> messages.size() > 1,
+				TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT));
+		Assertions.assertEquals(1, JmsDedupQueueIntegrationTest.receivedOf(run).size());
 	}
 
 	/**
@@ -207,7 +246,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 				Map.of(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, "other/queue"),
 				Map.of(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, "dedup/test"))) {
 			Assertions.assertThrows(IllegalStateException.class,
-					() -> this.dedupQueueComponent.repost(JmsDedupQueueIntegrationTest.movedMessage(properties), this.jmsTemplate), properties.toString());
+					() -> this.dedupQueueComponent.repost(this.movedMessage(properties), this.jmsTemplate), properties.toString());
 		}
 	}
 

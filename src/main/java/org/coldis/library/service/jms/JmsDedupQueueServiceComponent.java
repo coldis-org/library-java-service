@@ -44,8 +44,11 @@ import jakarta.jms.Message;
  * </ul>
  *
  * Only for trigger messages whose consumer re-reads current state: a dropped
- * copy is never replayed (dropped copies are counted by the send throttle's
- * skipped-sends metric, per origin). The re-post carries the payload and the
+ * copy is never replayed. In a real drain the moved copies are old, so the
+ * stale filter on this listener usually drops the later copies of a key before
+ * they reach the throttle (once the first copy's key was processed); the
+ * throttle catches the rest. Dropped copies are counted by the stale filter's
+ * dropped-message metric or the send throttle's skipped-sends metric. The re-post carries the payload and the
  * stale-filter key only: other properties of the original message (custom
  * properties, last-value key, priority) are not copied, so an origin whose
  * consumer or selector depends on them should not be drained here. Messages
