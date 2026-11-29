@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -16,6 +17,11 @@ import java.util.concurrent.TimeUnit;
 
 import javax.sql.DataSource;
 
+import org.coldis.library.cache.Throttle;
+import org.coldis.library.service.jms.JmsMessage;
+import org.coldis.library.service.jms.ArtemisJmsTemplateHelper;
+import org.coldis.library.service.jms.JmsTemplateHelper;
+import org.coldis.library.service.throttle.SynchronizedJmsSendThrottleConfiguration;
 import org.coldis.library.service.throttle.SynchronizedThrottle;
 import org.coldis.library.service.throttle.SynchronizedThrottleProperties;
 import org.coldis.library.service.throttle.SynchronizedThrottleReservation;
@@ -30,10 +36,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jms.core.JmsTemplate;
+import org.springframework.jms.core.MessageCreator;
 
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
@@ -95,6 +104,19 @@ public class SynchronizedThrottleTest extends ContainerTestHelper {
 	 */
 	@Autowired
 	private ObjectProvider<SynchronizedThrottleRepository> contextRepositoryProvider;
+
+	/**
+	 * The application context's synchronized JMS send throttle.
+	 */
+	@Autowired
+	@Qualifier(ArtemisJmsTemplateHelper.SYNCHRONIZED_SEND_THROTTLE_BEAN)
+	private ObjectProvider<Throttle> synchronizedSendThrottleProvider;
+
+	/**
+	 * The application context's JMS template helper.
+	 */
+	@Autowired
+	private JmsTemplateHelper jmsTemplateHelper;
 
 	/**
 	 * Creates a provider of a fixed object for manually constructed throttles.
@@ -752,6 +774,40 @@ public class SynchronizedThrottleTest extends ContainerTestHelper {
 				Integer.class, storedKey));
 		Assertions.assertEquals(0, jdbcTemplate.queryForObject(
 				"SELECT COUNT(*) FROM " + SynchronizedThrottleTest.TABLE_NAME + " WHERE strpos(throttle_key, ?) > 0", Integer.class, key));
+	}
+
+
+	/**
+	 * Tests that the context wires the synchronized JMS send throttle into the JMS
+	 * template helper: a message asking for it is sent once per interval, and its
+	 * key is held by the context's synchronized throttle (the one shared through
+	 * the table).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A synchronized JMS send goes through the context's synchronized throttle")
+	public void testSynchronizedJmsSendUsesTheContextThrottle() throws Exception {
+		Assertions.assertNotNull(this.synchronizedSendThrottleProvider.getIfAvailable(), "The synchronized JMS send throttle bean should exist.");
+		final List<String> sentDestinations = new CopyOnWriteArrayList<>();
+		final JmsTemplate recordingTemplate = new JmsTemplate() {
+			@Override
+			public void send(
+					final String destinationName,
+					final MessageCreator messageCreator) {
+				sentDestinations.add(destinationName);
+			}
+		};
+		final String destination = "synchronized/throttle/test";
+		final String key = "key-" + SynchronizedThrottleTest.RANDOM.nextLong();
+		for (int attempt = 0; attempt < 2; attempt++) {
+			this.jmsTemplateHelper.send(recordingTemplate, new JmsMessage<String>().withDestination(destination).withMessage("message").withThrottleKey(key)
+					.withThrottleInterval(SynchronizedThrottleTest.LONG_INTERVAL).withThrottleSynchronized(true));
+		}
+
+		Assertions.assertEquals(List.of(destination), sentDestinations);
+		Assertions.assertNull(this.contextThrottle.tryAcquire(SynchronizedJmsSendThrottleConfiguration.THROTTLE_NAME, destination + "\u0000" + key,
+				SynchronizedThrottleTest.LONG_INTERVAL), "The send's key should be held by the context's synchronized throttle.");
 	}
 
 }

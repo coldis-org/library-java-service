@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.IntSupplier;
 
+import org.coldis.library.cache.Throttle;
 import org.coldis.library.service.throttle.repository.SynchronizedThrottleRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -120,6 +121,11 @@ public class SynchronizedThrottle implements SmartLifecycle {
 	 * final push includes their last runs.
 	 */
 	public static final int LIFECYCLE_PHASE = 0;
+
+	/**
+	 * Shortest interval the throttle takes.
+	 */
+	private static final Duration MINIMUM_INTERVAL = Duration.ofMillis(1);
 
 	/**
 	 * Hash algorithm of stored keys.
@@ -348,7 +354,7 @@ public class SynchronizedThrottle implements SmartLifecycle {
 		if (key == null) {
 			throw new IllegalArgumentException("The throttle key must not be null.");
 		}
-		if ((interval == null) || (interval.compareTo(Duration.ofMillis(1)) < 0)) {
+		if ((interval == null) || (interval.compareTo(SynchronizedThrottle.MINIMUM_INTERVAL) < 0)) {
 			throw new IllegalArgumentException("The throttle interval must be at least 1 ms: " + interval);
 		}
 	}
@@ -445,6 +451,29 @@ public class SynchronizedThrottle implements SmartLifecycle {
 			});
 		}
 		return isReleased.get();
+	}
+
+	/**
+	 * {@link Throttle} view of one named throttle: {@code tryAcquire(key,
+	 * interval)} is {@link #tryAcquire(String, String, Duration)} with this name,
+	 * and the reservation releases through
+	 * {@link #release(SynchronizedThrottleReservation)}. An interval below the
+	 * 1 ms this throttle takes is raised to it; a null interval is rejected as
+	 * by {@link #tryAcquire(String, String, Duration)}.
+	 *
+	 * @param  throttleName Throttle name (non-empty, without
+	 *                          {@value #THROTTLE_KEY_SEPARATOR}).
+	 * @return              The throttle.
+	 */
+	public Throttle named(
+			final String throttleName) {
+		return (
+				key,
+				interval) -> {
+			final SynchronizedThrottleReservation reservation = this.tryAcquire(throttleName, key,
+					((interval != null) && (interval.compareTo(SynchronizedThrottle.MINIMUM_INTERVAL) < 0) ? SynchronizedThrottle.MINIMUM_INTERVAL : interval));
+			return (reservation == null ? null : () -> this.release(reservation));
+		};
 	}
 
 	/**

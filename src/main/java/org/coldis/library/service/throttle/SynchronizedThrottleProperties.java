@@ -49,7 +49,7 @@ public class SynchronizedThrottleProperties {
 	/**
 	 * Interval between synchronizations with the shared store (push of local
 	 * runs, pull of other instances' runs and deletion of expired rows). Other
-	 * instances learn of a run within about this long.
+	 * instances learn of a run within about this long. Default: 10 seconds.
 	 */
 	private Duration synchronizationInterval;
 
@@ -115,7 +115,7 @@ public class SynchronizedThrottleProperties {
 	 * @return The synchronizationInterval.
 	 */
 	public Duration getSynchronizationInterval() {
-		this.synchronizationInterval = (this.synchronizationInterval == null ? Duration.ofSeconds(5) : this.synchronizationInterval);
+		this.synchronizationInterval = (this.synchronizationInterval == null ? Duration.ofSeconds(10) : this.synchronizationInterval);
 		return this.synchronizationInterval;
 	}
 
