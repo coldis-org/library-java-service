@@ -169,12 +169,36 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	}
 
 	/**
+	 * Tests that copies keyed only by a last-value key (no stale-filter key) go
+	 * back once.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Copies keyed only by a last-value key go back once")
+	public void testRoutesBackOncePerLastValueKey() throws Exception {
+		final String run = "lv-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
+		for (int copy = 1; copy <= 3; copy++) {
+			final Map<String, Object> properties = new HashMap<>();
+			properties.put(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, JmsDedupQueueTestListener.ORIGIN_QUEUE);
+			this.jmsTemplateHelper.send(this.jmsTemplate, new JmsMessage<String>().withDestination("dedup/test").withLastValueKey(run + "key")
+					.withProperties(properties).withMessage(run + "copy-" + copy));
+		}
+
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> !messages.isEmpty(),
+				TestHelper.VERY_LONG_WAIT, TestHelper.SHORT_WAIT));
+		Assertions.assertFalse(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> messages.size() > 1,
+				TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT));
+		Assertions.assertEquals(1, JmsDedupQueueIntegrationTest.receivedOf(run).size());
+	}
+
+	/**
 	 * Tests the re-post a keyed and an unkeyed message get.
 	 */
 	@Test
 	@DisplayName("A keyed re-post is throttled by its key and spread; an unkeyed one only spread")
 	public void testBuildRepost() {
-		final JmsMessage<Object> keyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, "42", Duration.ofHours(2), Duration.ofHours(1), true);
+		final JmsMessage<Object> keyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, "42", null, Duration.ofHours(2), Duration.ofHours(1), true);
 		Assertions.assertEquals("origin", keyed.getDestination());
 		Assertions.assertEquals(42L, keyed.getMessage());
 		Assertions.assertEquals("42", keyed.getStaleFilterKey());
@@ -183,11 +207,21 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		Assertions.assertEquals(Boolean.TRUE, keyed.getThrottleSynchronized());
 		Assertions.assertEquals(Duration.ofHours(1), keyed.getRandomDelay());
 
-		final JmsMessage<Object> unkeyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, null, Duration.ofHours(2), Duration.ofHours(1), true);
+		final JmsMessage<Object> unkeyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, null, null, Duration.ofHours(2), Duration.ofHours(1), true);
 		Assertions.assertNull(unkeyed.getThrottleKey());
 		Assertions.assertNull(unkeyed.getThrottleInterval());
 		Assertions.assertNull(unkeyed.getThrottleSynchronized());
 		Assertions.assertEquals(Duration.ofHours(1), unkeyed.getRandomDelay());
+
+		// Without a stale-filter key, the last-value key dedups (and is kept on the re-post).
+		final JmsMessage<Object> lastValueKeyed = JmsDedupQueueServiceComponent.buildRepost("origin", 42L, null, "lv-42", Duration.ofHours(2),
+				Duration.ofHours(1), true);
+		Assertions.assertEquals("lv-42", lastValueKeyed.getThrottleKey());
+		Assertions.assertEquals("lv-42", lastValueKeyed.getLastValueKey());
+		Assertions.assertNull(lastValueKeyed.getStaleFilterKey());
+		// With both, the stale-filter key dedups.
+		Assertions.assertEquals("42",
+				JmsDedupQueueServiceComponent.buildRepost("origin", 42L, "42", "lv-42", Duration.ofHours(2), Duration.ofHours(1), true).getThrottleKey());
 	}
 
 

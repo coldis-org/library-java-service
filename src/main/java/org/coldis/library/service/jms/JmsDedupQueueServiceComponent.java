@@ -32,7 +32,8 @@ import jakarta.jms.Message;
  * stale-filter key and its payload, and re-posts the payload to the origin
  * through the regular sender:
  * <ul>
- * <li>with the stale-filter key as the send throttle key, for
+ * <li>with its key (the stale-filter key, or else the last-value key; none
+ * means no dedup) as the send throttle key, for
  * {@code throttle-interval}: later copies of the same key to the same origin
  * are dropped at send (the dedup). The throttle is synchronized across
  * instances ({@link JmsMessage#getThrottleSynchronized()}) unless
@@ -48,11 +49,11 @@ import jakarta.jms.Message;
  * stale filter on this listener usually drops the later copies of a key before
  * they reach the throttle (once the first copy's key was processed); the
  * throttle catches the rest. Dropped copies are counted by the stale filter's
- * dropped-message metric or the send throttle's skipped-sends metric. The re-post carries the payload and the
- * stale-filter key only: other properties of the original message (custom
- * properties, last-value key, priority) are not copied, so an origin whose
+ * dropped-message metric or the send throttle's skipped-sends metric. The re-post carries the payload, the stale-filter
+ * key and the last-value key only: other properties of the original message
+ * (custom properties, priority) are not copied, so an origin whose
  * consumer or selector depends on them should not be drained here. Messages
- * without a stale-filter key go back spread but not deduplicated.
+ * with neither key go back spread but not deduplicated.
  *
  * Origins are restricted: a message is only re-posted to an address starting
  * with one of {@code allowed-origins} (none by default, so nothing goes back
@@ -96,6 +97,12 @@ public class JmsDedupQueueServiceComponent {
 	 * from.
 	 */
 	public static final String ORIGIN_ADDRESS_PROPERTY = "_AMQ_ORIG_ADDRESS";
+
+	/**
+	 * Property of the Artemis last-value key (used as the dedup key when there is
+	 * no stale-filter key).
+	 */
+	public static final String LAST_VALUE_KEY_PROPERTY = "_AMQ_LVQ_NAME";
 
 	/**
 	 * How long a key re-posted to an origin drops its later copies. It should
@@ -176,13 +183,17 @@ public class JmsDedupQueueServiceComponent {
 	}
 
 	/**
-	 * The re-post of a moved message: its payload to its origin, deduplicated by
-	 * its stale-filter key (when it has one) and spread over the window. Part of
-	 * the supported API, for services that re-post through their own listeners.
+	 * The re-post of a moved message: its payload to its origin, spread over the
+	 * window, and deduplicated by its key: the stale-filter key, or else the
+	 * last-value key. A message with neither is re-posted without dedup. Both keys
+	 * are kept on the re-post, so the origin's stale filter and last-value
+	 * semantics still apply. Part of the supported API, for services that re-post
+	 * through their own listeners.
 	 *
 	 * @param  origin               Address the message was moved from.
 	 * @param  payload              Message payload.
 	 * @param  staleFilterKey       Stale-filter key, or null.
+	 * @param  lastValueKey         Last-value key, or null.
 	 * @param  throttleInterval     How long a key drops its later copies.
 	 * @param  spread               Maximum random delay.
 	 * @param  throttleSynchronized If the dedup is synchronized across instances.
@@ -192,13 +203,15 @@ public class JmsDedupQueueServiceComponent {
 			final String origin,
 			final Object payload,
 			final String staleFilterKey,
+			final String lastValueKey,
 			final Duration throttleInterval,
 			final Duration spread,
 			final boolean throttleSynchronized) {
 		final JmsMessage<Object> repost = new JmsMessage<>().withDestination(origin).withMessage(payload).withStaleFilterKey(staleFilterKey)
-				.withRandomDelay(spread);
-		if (staleFilterKey != null) {
-			repost.withThrottleKey(staleFilterKey).withThrottleInterval(throttleInterval).withThrottleSynchronized(throttleSynchronized);
+				.withLastValueKey(lastValueKey).withRandomDelay(spread);
+		final String dedupKey = (staleFilterKey != null ? staleFilterKey : lastValueKey);
+		if (dedupKey != null) {
+			repost.withThrottleKey(dedupKey).withThrottleInterval(throttleInterval).withThrottleSynchronized(throttleSynchronized);
 		}
 		return repost;
 	}
@@ -235,9 +248,13 @@ public class JmsDedupQueueServiceComponent {
 		final String staleFilterKey = (message.propertyExists(JmsMessage.STALE_FILTER_KEY_PROPERTY)
 				? message.getStringProperty(JmsMessage.STALE_FILTER_KEY_PROPERTY)
 				: null);
+		final String lastValueKey = (message.propertyExists(JmsDedupQueueServiceComponent.LAST_VALUE_KEY_PROPERTY)
+				? message.getStringProperty(JmsDedupQueueServiceComponent.LAST_VALUE_KEY_PROPERTY)
+				: null);
 		this.jmsTemplateHelper.send(template, JmsDedupQueueServiceComponent.buildRepost(origin, this.messageConverter.fromMessage(message), staleFilterKey,
-				this.throttleInterval, this.spread, this.throttleSynchronized));
-		JmsDedupQueueServiceComponent.LOGGER.debug("Re-posted (unless throttled) a moved message to {} with key {}.", origin, staleFilterKey);
+				lastValueKey, this.throttleInterval, this.spread, this.throttleSynchronized));
+		JmsDedupQueueServiceComponent.LOGGER.debug("Re-posted (unless throttled) a moved message to {} with keys {} / {}.", origin, staleFilterKey,
+				lastValueKey);
 	}
 
 	/**
