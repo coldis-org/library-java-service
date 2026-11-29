@@ -9,6 +9,7 @@ import java.util.Random;
 
 import org.coldis.library.service.jms.JmsDedupQueueServiceComponent;
 import org.coldis.library.service.jms.JmsMessage;
+import org.coldis.library.service.jms.MicrometerJmsSendThrottleMetrics;
 import org.coldis.library.service.jms.JmsTemplateHelper;
 import org.coldis.library.service.throttle.SynchronizedJmsSendThrottleConfiguration;
 import org.coldis.library.service.throttle.SynchronizedThrottle;
@@ -25,6 +26,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.jms.core.JmsTemplate;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.Message;
 
 /**
@@ -62,6 +64,12 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	private JmsDedupQueueServiceComponent dedupQueueComponent;
 
 	/**
+	 * Meter registry (the send throttle's skipped-sends metric).
+	 */
+	@Autowired
+	private MeterRegistry meterRegistry;
+
+	/**
 	 * The context's synchronized throttle.
 	 */
 	@Autowired
@@ -81,6 +89,18 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		properties.put("payloadKey", payload);
 		this.jmsTemplateHelper.send(this.jmsTemplate,
 				new JmsMessage<String>().withDestination("dedup/test").withStaleFilterKey(key).withProperties(properties).withMessage(payload));
+	}
+
+	/**
+	 * Sends skipped by the send throttle so far for a destination.
+	 *
+	 * @param  destination Destination.
+	 * @return             The skipped sends.
+	 */
+	private double skippedSendsTo(
+			final String destination) {
+		return this.meterRegistry.find(MicrometerJmsSendThrottleMetrics.SKIPPED_SENDS_COUNTER_NAME).tag("destination", destination).counters().stream()
+				.mapToDouble(counter -> counter.count()).sum();
 	}
 
 	/**
@@ -104,6 +124,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	@DisplayName("Moved messages go back to their origin once per stale-filter key")
 	public void testRoutesBackOncePerKey() throws Exception {
 		final String run = "run-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
+		final double skippedBefore = this.skippedSendsTo(JmsDedupQueueTestListener.ORIGIN_QUEUE);
 		// Distinct payloads with the same key: exactly one of them survives.
 		this.moveToDedupQueue(run + "first-1", run + "first");
 		this.moveToDedupQueue(run + "first-2", run + "first");
@@ -119,8 +140,9 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 				TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT));
 		final List<String> received = JmsDedupQueueIntegrationTest.receivedOf(run);
 		Assertions.assertEquals(1, received.stream().filter(message -> message.startsWith(run + "first-")).count());
-		// The copies were dropped by the synchronized send throttle (the key is held there), not by the
-		// stale filter.
+		// The two later copies were dropped at send by the throttle (its skipped-sends metric), not by
+		// the stale filter, and the key is held by the synchronized throttle.
+		Assertions.assertEquals(2.0, this.skippedSendsTo(JmsDedupQueueTestListener.ORIGIN_QUEUE) - skippedBefore);
 		Assertions.assertNull(this.synchronizedThrottle.tryAcquire(SynchronizedJmsSendThrottleConfiguration.THROTTLE_NAME,
 				JmsDedupQueueTestListener.ORIGIN_QUEUE + "\u0000" + run + "first", Duration.ofHours(2)));
 		Assertions.assertEquals(1, received.stream().filter((run + "second")::equals).count());
@@ -179,7 +201,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	 * re-posted.
 	 */
 	@Test
-	@DisplayName("A message without an allowed origin fails and is not re-posted")
+	@DisplayName("A message without an allowed origin, or pointing at the dedup queue, fails and is not re-posted")
 	public void testRefusesMissingAndDisallowedOrigins() {
 		for (final Map<String, String> properties : List.of(Map.<String, String>of(),
 				Map.of(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, "other/queue"),

@@ -354,7 +354,7 @@ public class SynchronizedThrottle implements SmartLifecycle {
 		if (key == null) {
 			throw new IllegalArgumentException("The throttle key must not be null.");
 		}
-		if ((interval == null) || (interval.compareTo(Duration.ofMillis(1)) < 0)) {
+		if ((interval == null) || (interval.compareTo(SynchronizedThrottle.MINIMUM_INTERVAL) < 0)) {
 			throw new IllegalArgumentException("The throttle interval must be at least 1 ms: " + interval);
 		}
 	}
@@ -458,7 +458,8 @@ public class SynchronizedThrottle implements SmartLifecycle {
 	 * interval)} is {@link #tryAcquire(String, String, Duration)} with this name,
 	 * and the reservation releases through
 	 * {@link #release(SynchronizedThrottleReservation)}. An interval below the
-	 * 1 ms this throttle takes is raised to it.
+	 * 1 ms this throttle takes is raised to it; a null interval is rejected as
+	 * by {@link #tryAcquire(String, String, Duration)}.
 	 *
 	 * @param  throttleName Throttle name (non-empty, without
 	 *                          {@value #THROTTLE_KEY_SEPARATOR}).
@@ -470,7 +471,7 @@ public class SynchronizedThrottle implements SmartLifecycle {
 				key,
 				interval) -> {
 			final SynchronizedThrottleReservation reservation = this.tryAcquire(throttleName, key,
-					(interval.compareTo(SynchronizedThrottle.MINIMUM_INTERVAL) < 0 ? SynchronizedThrottle.MINIMUM_INTERVAL : interval));
+					((interval != null) && (interval.compareTo(SynchronizedThrottle.MINIMUM_INTERVAL) < 0) ? SynchronizedThrottle.MINIMUM_INTERVAL : interval));
 			return (reservation == null ? null : () -> this.release(reservation));
 		};
 	}

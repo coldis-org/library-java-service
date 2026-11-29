@@ -3,6 +3,7 @@ package org.coldis.library.service.jms;
 import java.time.Duration;
 import java.util.List;
 
+import jakarta.annotation.PostConstruct;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
@@ -19,7 +20,8 @@ import jakarta.jms.JMSException;
 import jakarta.jms.Message;
 
 /**
- * Manual drain for a lagged trigger queue (off unless
+ * Manual drain for a lagged trigger queue on Artemis (it relies on the origin
+ * Artemis stamps on moved messages; off unless
  * {@value #ENABLED_PROPERTY} is true): messages moved by hand into the dedup
  * queue ({@code org.coldis.library.service.jms.dedup-queue.queue}, the Artemis
  * console's "move messages") go back to the queue they came from, once per key
@@ -43,12 +45,17 @@ import jakarta.jms.Message;
  *
  * Only for trigger messages whose consumer re-reads current state: a dropped
  * copy is never replayed (dropped copies are counted by the send throttle's
- * skipped-sends metric, per origin). Messages without a stale-filter key go
- * back spread but not deduplicated.
+ * skipped-sends metric, per origin). The re-post carries the payload and the
+ * stale-filter key only: other properties of the original message (custom
+ * properties, last-value key, priority) are not copied, so an origin whose
+ * consumer or selector depends on them should not be drained here. Messages
+ * without a stale-filter key go back spread but not deduplicated.
  *
  * Origins are restricted: a message is only re-posted to an address starting
  * with one of {@code allowed-origins} (none by default, so nothing goes back
- * until a service lists its queues), never to the dedup queue itself. A message
+ * until a service lists its queues; end each prefix with a separator, such as
+ * {@code loan/}, so it cannot match a longer name), never to the dedup queue
+ * itself. A message
  * without an origin (not moved there by Artemis) or with an origin outside the
  * list fails before its payload is read, and follows the broker's redelivery
  * and dead-letter policy.
@@ -137,6 +144,13 @@ public class JmsDedupQueueServiceComponent {
 	private BeanFactory beanFactory;
 
 	/**
+	 * JMS template the listener re-posts with, resolved at startup (a wrong
+	 * {@code jms-template} name fails the startup, not the first drained
+	 * message).
+	 */
+	private JmsTemplate jmsTemplate;
+
+	/**
 	 * Converter the listeners use, to read the moved payload back as its own
 	 * type.
 	 */
@@ -149,6 +163,14 @@ public class JmsDedupQueueServiceComponent {
 	 */
 	@Autowired
 	private JmsTemplateHelper jmsTemplateHelper;
+
+	/**
+	 * Resolves the listener's re-post template.
+	 */
+	@PostConstruct
+	public void resolveJmsTemplate() {
+		this.jmsTemplate = this.beanFactory.getBean(this.jmsTemplateName, JmsTemplate.class);
+	}
 
 	/**
 	 * The re-post of a moved message: its payload to its origin, deduplicated by
@@ -233,7 +255,7 @@ public class JmsDedupQueueServiceComponent {
 	)
 	public void dedupAsync(
 			final Message message) throws JMSException {
-		this.repost(message, this.beanFactory.getBean(this.jmsTemplateName, JmsTemplate.class));
+		this.repost(message, this.jmsTemplate);
 	}
 
 }
