@@ -10,7 +10,7 @@ import java.util.Random;
 import org.coldis.library.service.jms.JmsDedupQueueServiceComponent;
 import org.coldis.library.service.jms.JmsMessage;
 import org.coldis.library.service.jms.JmsTemplateHelper;
-import org.coldis.library.service.throttle.SynchronizedJmsSendThrottle;
+import org.coldis.library.service.throttle.SynchronizedJmsSendThrottleConfiguration;
 import org.coldis.library.service.throttle.SynchronizedThrottle;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
@@ -121,7 +121,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		Assertions.assertEquals(1, received.stream().filter(message -> message.startsWith(run + "first-")).count());
 		// The copies were dropped by the synchronized send throttle (the key is held there), not by the
 		// stale filter.
-		Assertions.assertNull(this.synchronizedThrottle.tryAcquire(SynchronizedJmsSendThrottle.THROTTLE_NAME,
+		Assertions.assertNull(this.synchronizedThrottle.tryAcquire(SynchronizedJmsSendThrottleConfiguration.THROTTLE_NAME,
 				JmsDedupQueueTestListener.ORIGIN_QUEUE + "\u0000" + run + "first", Duration.ofHours(2)));
 		Assertions.assertEquals(1, received.stream().filter((run + "second")::equals).count());
 		Assertions.assertEquals(2, received.stream().filter((run + "unkeyed")::equals).count());
