@@ -1,5 +1,6 @@
 package org.coldis.library.test.service.jms;
 
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -9,6 +10,8 @@ import java.util.Random;
 import org.coldis.library.service.jms.JmsDedupQueueServiceComponent;
 import org.coldis.library.service.jms.JmsMessage;
 import org.coldis.library.service.jms.JmsTemplateHelper;
+import org.coldis.library.service.throttle.SynchronizedJmsSendThrottle;
+import org.coldis.library.service.throttle.SynchronizedThrottle;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.TestWithContainer;
@@ -21,6 +24,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.jms.core.JmsTemplate;
+
+import jakarta.jms.Message;
 
 /**
  * Manual dedup queue, through the real broker: what an Artemis move produces
@@ -51,6 +56,18 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	private JmsTemplateHelper jmsTemplateHelper;
 
 	/**
+	 * Dedup queue component.
+	 */
+	@Autowired
+	private JmsDedupQueueServiceComponent dedupQueueComponent;
+
+	/**
+	 * The context's synchronized throttle.
+	 */
+	@Autowired
+	private SynchronizedThrottle synchronizedThrottle;
+
+	/**
 	 * Sends a message to the dedup queue as an Artemis move would leave it.
 	 *
 	 * @param payload Payload.
@@ -61,6 +78,7 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 			final String key) {
 		final Map<String, Object> properties = new HashMap<>();
 		properties.put(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, JmsDedupQueueTestListener.ORIGIN_QUEUE);
+		properties.put("payloadKey", payload);
 		this.jmsTemplateHelper.send(this.jmsTemplate,
 				new JmsMessage<String>().withDestination("dedup/test").withStaleFilterKey(key).withProperties(properties).withMessage(payload));
 	}
@@ -86,9 +104,10 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 	@DisplayName("Moved messages go back to their origin once per stale-filter key")
 	public void testRoutesBackOncePerKey() throws Exception {
 		final String run = "run-" + JmsDedupQueueIntegrationTest.RANDOM.nextLong() + "-";
-		this.moveToDedupQueue(run + "first", run + "first");
-		this.moveToDedupQueue(run + "first", run + "first");
-		this.moveToDedupQueue(run + "first", run + "first");
+		// Distinct payloads with the same key: exactly one of them survives.
+		this.moveToDedupQueue(run + "first-1", run + "first");
+		this.moveToDedupQueue(run + "first-2", run + "first");
+		this.moveToDedupQueue(run + "first-3", run + "first");
 		this.moveToDedupQueue(run + "second", run + "second");
 		this.moveToDedupQueue(run + "unkeyed", null);
 		this.moveToDedupQueue(run + "unkeyed", null);
@@ -99,7 +118,11 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		Assertions.assertFalse(TestHelper.waitUntilValid(() -> JmsDedupQueueIntegrationTest.receivedOf(run), messages -> messages.size() > 4,
 				TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT));
 		final List<String> received = JmsDedupQueueIntegrationTest.receivedOf(run);
-		Assertions.assertEquals(1, received.stream().filter((run + "first")::equals).count());
+		Assertions.assertEquals(1, received.stream().filter(message -> message.startsWith(run + "first-")).count());
+		// The copies were dropped by the synchronized send throttle (the key is held there), not by the
+		// stale filter.
+		Assertions.assertNull(this.synchronizedThrottle.tryAcquire(SynchronizedJmsSendThrottle.THROTTLE_NAME,
+				JmsDedupQueueTestListener.ORIGIN_QUEUE + "\u0000" + run + "first", Duration.ofHours(2)));
 		Assertions.assertEquals(1, received.stream().filter((run + "second")::equals).count());
 		Assertions.assertEquals(2, received.stream().filter((run + "unkeyed")::equals).count());
 	}
@@ -124,6 +147,46 @@ public class JmsDedupQueueIntegrationTest extends ContainerTestHelper {
 		Assertions.assertNull(unkeyed.getThrottleInterval());
 		Assertions.assertNull(unkeyed.getThrottleSynchronized());
 		Assertions.assertEquals(Duration.ofHours(1), unkeyed.getRandomDelay());
+	}
+
+
+	/**
+	 * A minimal moved message: only the properties the dedup queue reads.
+	 *
+	 * @param  properties String properties.
+	 * @return            The message.
+	 */
+	private static Message movedMessage(
+			final Map<String, String> properties) {
+		return (Message) Proxy.newProxyInstance(Message.class.getClassLoader(), new Class<?>[] { Message.class }, (proxy, method, arguments) -> {
+			Object result = null;
+			if ("getStringProperty".equals(method.getName())) {
+				result = properties.get(arguments[0]);
+			}
+			else if ("propertyExists".equals(method.getName())) {
+				result = properties.containsKey(arguments[0]);
+			}
+			else if ("getJMSMessageID".equals(method.getName())) {
+				result = "test-message";
+			}
+			return result;
+		});
+	}
+
+	/**
+	 * Tests that a message without an origin, with an origin outside the allowed
+	 * prefixes, or pointing at the dedup queue itself fails before being read or
+	 * re-posted.
+	 */
+	@Test
+	@DisplayName("A message without an allowed origin fails and is not re-posted")
+	public void testRefusesMissingAndDisallowedOrigins() {
+		for (final Map<String, String> properties : List.of(Map.<String, String>of(),
+				Map.of(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, "other/queue"),
+				Map.of(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY, "dedup/test"))) {
+			Assertions.assertThrows(IllegalStateException.class,
+					() -> this.dedupQueueComponent.repost(JmsDedupQueueIntegrationTest.movedMessage(properties), this.jmsTemplate), properties.toString());
+		}
 	}
 
 }

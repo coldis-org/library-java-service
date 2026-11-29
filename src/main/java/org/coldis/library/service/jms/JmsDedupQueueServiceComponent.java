@@ -1,9 +1,11 @@
 package org.coldis.library.service.jms;
 
 import java.time.Duration;
+import java.util.List;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.BeanFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
@@ -40,14 +42,22 @@ import jakarta.jms.Message;
  * </ul>
  *
  * Only for trigger messages whose consumer re-reads current state: a dropped
- * copy is never replayed. Messages without a stale-filter key go back spread
- * but not deduplicated. A message without an origin fails (it was not moved
- * there by Artemis) and follows the broker's redelivery and dead-letter policy.
+ * copy is never replayed (dropped copies are counted by the send throttle's
+ * skipped-sends metric, per origin). Messages without a stale-filter key go
+ * back spread but not deduplicated.
  *
- * The listener consumes the queue on one broker (its container factory is
- * {@code container-factory}); a service with more brokers adds a listener per
- * broker calling {@link #repost(Message, JmsTemplate)} with that broker's
- * template.
+ * Origins are restricted: a message is only re-posted to an address starting
+ * with one of {@code allowed-origins} (none by default, so nothing goes back
+ * until a service lists its queues), never to the dedup queue itself. A message
+ * without an origin (not moved there by Artemis) or with an origin outside the
+ * list fails before its payload is read, and follows the broker's redelivery
+ * and dead-letter policy.
+ *
+ * The listener consumes the queue on one broker: its container factory
+ * ({@code container-factory}) and the template it re-posts with
+ * ({@code jms-template}) must be of the same broker. A service with more
+ * brokers adds a listener per broker calling
+ * {@link #repost(Message, JmsTemplate)} with that broker's template.
  */
 @Component
 @ConditionalOnProperty(
@@ -101,18 +111,38 @@ public class JmsDedupQueueServiceComponent {
 	private boolean throttleSynchronized;
 
 	/**
+	 * Dedup queue (never an allowed origin).
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".queue:dedup}")
+	private String dedupQueue;
+
+	/**
+	 * Address prefixes messages may be re-posted to (comma separated; none by
+	 * default).
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".allowed-origins:}")
+	private List<String> allowedOrigins;
+
+	/**
+	 * Name of the JMS template the listener re-posts with (of the same broker as
+	 * its container factory).
+	 */
+	@Value("${" + JmsDedupQueueServiceComponent.PROPERTIES_PREFIX + ".jms-template:jmsTemplate}")
+	private String jmsTemplateName;
+
+	/**
+	 * Bean factory (resolves the re-post template by name).
+	 */
+	@Autowired
+	private BeanFactory beanFactory;
+
+	/**
 	 * Converter the listeners use, to read the moved payload back as its own
 	 * type.
 	 */
 	@Autowired
 	@Qualifier("enhancedJmsMessageConverter")
 	private MessageConverter messageConverter;
-
-	/**
-	 * JMS template of the broker the listener consumes from.
-	 */
-	@Autowired
-	private JmsTemplate jmsTemplate;
 
 	/**
 	 * JMS template helper (applies the send throttle).
@@ -122,7 +152,8 @@ public class JmsDedupQueueServiceComponent {
 
 	/**
 	 * The re-post of a moved message: its payload to its origin, deduplicated by
-	 * its stale-filter key (when it has one) and spread over the window.
+	 * its stale-filter key (when it has one) and spread over the window. Part of
+	 * the supported API, for services that re-post through their own listeners.
 	 *
 	 * @param  origin               Address the message was moved from.
 	 * @param  payload              Message payload.
@@ -148,6 +179,19 @@ public class JmsDedupQueueServiceComponent {
 	}
 
 	/**
+	 * If messages may be re-posted to the origin: it starts with an allowed
+	 * prefix and is not the dedup queue itself.
+	 *
+	 * @param  origin Origin address (null when missing).
+	 * @return        If the origin is allowed.
+	 */
+	private boolean isAllowedOrigin(
+			final String origin) {
+		return (origin != null) && !origin.equals(this.dedupQueue) && (this.allowedOrigins != null)
+				&& this.allowedOrigins.stream().map(String::trim).anyMatch(prefix -> !prefix.isEmpty() && origin.startsWith(prefix));
+	}
+
+	/**
 	 * Re-posts one moved message to its origin, through the template of the
 	 * broker it was moved on.
 	 *
@@ -159,9 +203,9 @@ public class JmsDedupQueueServiceComponent {
 			final Message message,
 			final JmsTemplate template) throws JMSException {
 		final String origin = message.getStringProperty(JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY);
-		if (origin == null) {
-			throw new IllegalStateException("Message " + message.getJMSMessageID() + " has no " + JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY
-					+ ": only messages moved by Artemis can be routed back.");
+		if (!this.isAllowedOrigin(origin)) {
+			throw new IllegalStateException("Message " + message.getJMSMessageID() + " has no allowed " + JmsDedupQueueServiceComponent.ORIGIN_ADDRESS_PROPERTY
+					+ " (" + origin + "): only messages moved by Artemis from an allowed origin can be routed back.");
 		}
 		final String staleFilterKey = (message.propertyExists(JmsMessage.STALE_FILTER_KEY_PROPERTY)
 				? message.getStringProperty(JmsMessage.STALE_FILTER_KEY_PROPERTY)
@@ -172,7 +216,12 @@ public class JmsDedupQueueServiceComponent {
 	}
 
 	/**
-	 * Dedup queue listener.
+	 * Dedup queue listener. Deliberately without a Spring transaction (a library
+	 * listener cannot assume the service has a transaction manager): the re-post
+	 * is at most once. If the listener's session rolls back after the send, the
+	 * key stays held and the redelivered copy is dropped as a duplicate, which is
+	 * acceptable for the triggers this queue is for (their consumer re-reads
+	 * current state, and a later trigger follows).
 	 *
 	 * @param  message      Moved message.
 	 * @throws JMSException If the message cannot be read.
@@ -184,7 +233,7 @@ public class JmsDedupQueueServiceComponent {
 	)
 	public void dedupAsync(
 			final Message message) throws JMSException {
-		this.repost(message, this.jmsTemplate);
+		this.repost(message, this.beanFactory.getBean(this.jmsTemplateName, JmsTemplate.class));
 	}
 
 }
