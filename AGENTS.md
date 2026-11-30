@@ -22,6 +22,7 @@ All under `src/main/java/org/coldis/library/`.
 | `service/tiering` | Cold storage tiering: hot Postgres table in front of an S3 cold tier (archive, eviction, backfill, rehydration, scheduled on the batch service). Layered `tiering` (policy: components, properties, registry, schema) → `tiering/repository` (access: hot tier JDBC, tiered reads, S3/folder/memory stores) → `tiering/model` (definitions, keys, column values, codec and key-layout SPIs); nothing lower imports anything higher. See [`doc/cold-storage-tiering.md`](doc/cold-storage-tiering.md) |
 | `service/aspectj`, `transaction` | Aspects and transaction helpers |
 | `service/cache`, `security`, `health`, `controller`, `http`, `localization`, `properties`, `resources`, `serialization`, `installer`, `helper` | Cross-cutting service infrastructure |
+| `service/serialization` (`ControllerExceptionHandler`) | Exceptions to `SimpleMessage[]` responses; `org.coldis.library.service.exception.expose-details=false` (default `true`) hides unexpected and integration error text behind a logged reference, see [`doc/controller-exception-handler.md`](doc/controller-exception-handler.md) |
 | `src/main/java/org/springframework/boot/autoconfigure/jms` (outside the coldis root) | Override of Spring Boot's JMS auto-configuration |
 
 Depends on: `core`, `dto`, `service-client`, `serialization` (optional), `persistence` (optional), `test` (test). Used by the services built on these libraries; no other coldis library depends on it.

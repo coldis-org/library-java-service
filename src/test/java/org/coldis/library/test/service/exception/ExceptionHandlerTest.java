@@ -1,7 +1,17 @@
 package org.coldis.library.test.service.exception;
 
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
 import org.coldis.library.exception.BusinessException;
 import org.coldis.library.exception.IntegrationException;
+import org.coldis.library.service.serialization.ControllerExceptionHandler;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.TestWithContainer;
@@ -9,11 +19,15 @@ import org.coldis.library.test.service.ContainerTestHelper;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
-import org.springframework.test.annotation.DirtiesContext;
-import org.testcontainers.containers.GenericContainer;
+import org.springframework.boot.test.web.server.LocalServerPort;
+
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 
 /**
  * Exception handler test.
@@ -24,10 +38,39 @@ import org.testcontainers.containers.GenericContainer;
 public class ExceptionHandlerTest extends ContainerTestHelper {
 
 	/**
+	 * HTTP client for requests the generated client cannot make (malformed
+	 * bodies).
+	 */
+	private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+	/**
+	 * Body that does not match the request type.
+	 */
+	private static final String MISMATCHED_BODY = "{\"attribute1\": {\"nested\": 1}}";
+
+	/**
+	 * Generic message pattern (the reference is a UUID).
+	 */
+	private static final Pattern GENERIC_MESSAGE_PATTERN = Pattern
+			.compile("An unexpected error occurred\\. Reference: ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\\.");
+
+	/**
 	 * Exception handler service client.
 	 */
 	@Autowired
 	private ExceptionHandlerServiceClient exceptionHandlerServiceClient;
+
+	/**
+	 * Exception handler.
+	 */
+	@Autowired
+	private ControllerExceptionHandler controllerExceptionHandler;
+
+	/**
+	 * Server port.
+	 */
+	@LocalServerPort
+	private Integer port;
 
 	/**
 	 * Tests business exception messages.
@@ -112,6 +155,145 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 					exception.getMessages().stream().anyMatch(message -> message.getContent().equals("exceptiontestclass.attribute1: must not be null")));
 			Assertions.assertTrue(
 					exception.getMessages().stream().anyMatch(message -> message.getContent().equals("exceptiontestclass.attribute2: must not be empty")));
+		}
+	}
+
+	/**
+	 * Posts a body that does not match the request type.
+	 *
+	 * @return           The response.
+	 * @throws Exception If the request fails.
+	 */
+	private HttpResponse<String> postMismatchedBody() throws Exception {
+		final HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + this.port + "/exception/constraint-violation"))
+				.timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+				.POST(HttpRequest.BodyPublishers.ofString(ExceptionHandlerTest.MISMATCHED_BODY)).build();
+		return ExceptionHandlerTest.HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+	}
+
+	/**
+	 * Gets the reference of a generic message, failing if the text is not the
+	 * generic message.
+	 *
+	 * @param  text Text with the generic message.
+	 * @return      The reference.
+	 */
+	private static String getReference(
+			final String text) {
+		final Matcher matcher = ExceptionHandlerTest.GENERIC_MESSAGE_PATTERN.matcher(text);
+		Assertions.assertTrue(matcher.find(), "Not the generic message: " + text);
+		return matcher.group(1);
+	}
+
+	/**
+	 * Asserts the handler logged the exception detail with the reference.
+	 *
+	 * @param appender  Log appender.
+	 * @param reference Reference.
+	 * @param detail    Detail expected in the logged exception.
+	 */
+	private static void assertLogged(
+			final ListAppender<ILoggingEvent> appender,
+			final String reference,
+			final String detail) {
+		final List<ILoggingEvent> events = List.copyOf(appender.list);
+		Assertions.assertTrue(events.stream()
+				.anyMatch(event -> event.getFormattedMessage().contains(reference) && (event.getThrowableProxy() != null)
+						&& event.getThrowableProxy().getMessage().contains(detail)),
+				"No log with reference " + reference + " and detail " + detail);
+	}
+
+	/**
+	 * Tests that unexpected and request parsing errors return their internal text
+	 * by default.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testDetailsExposedByDefault() throws Exception {
+		Assertions.assertTrue(this.controllerExceptionHandler.getExposeDetails());
+		// An unexpected error returns the exception message.
+		final IntegrationException classCastException = Assertions.assertThrows(IntegrationException.class,
+				() -> this.exceptionHandlerServiceClient.classCastExceptionService());
+		Assertions.assertEquals(500, classCastException.getStatusCode());
+		Assertions.assertEquals("error.unexpected", classCastException.getInternalMessage().getCode());
+		Assertions.assertTrue(classCastException.getMessage().contains("LinkedHashMap"));
+		// A request parsing error returns the parser message.
+		final HttpResponse<String> parseResponse = this.postMismatchedBody();
+		Assertions.assertEquals(500, parseResponse.statusCode());
+		Assertions.assertTrue(parseResponse.body().contains("JSON parse error"));
+		// An integration error returns its internal message.
+		final IntegrationException integrationException = Assertions.assertThrows(IntegrationException.class,
+				() -> this.exceptionHandlerServiceClient.integrationExceptionWithContentService("provider.failure", "Provider said: internal detail"));
+		Assertions.assertEquals("provider.failure", integrationException.getInternalMessage().getCode());
+		Assertions.assertEquals("Provider said: internal detail", integrationException.getMessage());
+	}
+
+	/**
+	 * Tests that, with details hidden, unexpected, request parsing and
+	 * integration errors return a generic message with a reference that is logged
+	 * with the exception, while business, localized integration and validation
+	 * messages are returned as before.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	public void testDetailsHidden() throws Exception {
+		// Other test classes may run in parallel and see hidden details while this
+		// test runs: they assert status codes only, which do not change.
+		final Logger handlerLogger = (Logger) LoggerFactory.getLogger(ControllerExceptionHandler.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		handlerLogger.addAppender(appender);
+		this.controllerExceptionHandler.setExposeDetails(false);
+		try {
+			// An unexpected error returns the generic message, and the exception is
+			// logged with its reference.
+			final IntegrationException classCastException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.classCastExceptionService());
+			Assertions.assertEquals(500, classCastException.getStatusCode());
+			Assertions.assertEquals("error.unexpected", classCastException.getInternalMessage().getCode());
+			Assertions.assertFalse(classCastException.getMessage().contains("LinkedHashMap"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(classCastException.getMessage()), "LinkedHashMap");
+
+			// A request parsing error returns the generic message, with the same
+			// status code.
+			final HttpResponse<String> parseResponse = this.postMismatchedBody();
+			Assertions.assertEquals(500, parseResponse.statusCode());
+			Assertions.assertFalse(parseResponse.body().contains("JSON parse error"));
+			Assertions.assertTrue(parseResponse.body().contains("error.unexpected"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(parseResponse.body()), "JSON parse error");
+
+			// An integration error with internal text returns the generic message.
+			final IntegrationException integrationException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.integrationExceptionWithContentService("provider.failure", "Provider said: internal detail"));
+			Assertions.assertEquals(500, integrationException.getStatusCode());
+			Assertions.assertEquals("error.unexpected", integrationException.getInternalMessage().getCode());
+			Assertions.assertFalse(integrationException.getMessage().contains("internal detail"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(integrationException.getMessage()), "internal detail");
+
+			// An integration error with a localized message keeps it.
+			final IntegrationException localizedIntegrationException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.integrationExceptionService("test.test.test", new Object[] { "789" }));
+			Assertions.assertEquals("test.test.test", localizedIntegrationException.getInternalMessage().getCode());
+			Assertions.assertEquals("123456789", localizedIntegrationException.getMessage());
+
+			// Business messages are unchanged.
+			final BusinessException businessException = Assertions.assertThrows(BusinessException.class,
+					() -> this.exceptionHandlerServiceClient.businessExceptionService("test.test.test", new Object[] { "789" }));
+			Assertions.assertEquals("123456789", businessException.getMessage());
+
+			// Validation messages are unchanged.
+			final BusinessException validationException = Assertions.assertThrows(BusinessException.class,
+					() -> this.exceptionHandlerServiceClient.constraintViolationExceptionService(new ExceptionTestClass()));
+			Assertions.assertTrue(validationException.getMessages().stream()
+					.anyMatch(message -> message.getContent().equals("exceptiontestclass.attribute1: must not be null")));
+			Assertions.assertTrue(validationException.getMessages().stream()
+					.anyMatch(message -> message.getContent().equals("exceptiontestclass.attribute2: must not be empty")));
+		}
+		finally {
+			this.controllerExceptionHandler.setExposeDetails(true);
+			handlerLogger.detachAppender(appender);
 		}
 	}
 
