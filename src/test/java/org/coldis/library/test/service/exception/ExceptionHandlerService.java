@@ -1,5 +1,8 @@
 package org.coldis.library.test.service.exception;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 import org.coldis.library.exception.BusinessException;
 import org.coldis.library.exception.IntegrationException;
 import org.coldis.library.helper.ExtendedValidator;
@@ -66,6 +69,39 @@ public class ExceptionHandlerService {
 			@RequestParam(required = false)
 			final Object[] parameters) throws IntegrationException {
 		throw new IntegrationException(new SimpleMessage(code, parameters));
+	}
+
+	/**
+	 * Test service.
+	 *
+	 * @param  code                 Message code.
+	 * @param  content              Message content.
+	 * @throws IntegrationException Exception.
+	 */
+	@RequestMapping(
+			path = "integration-content",
+			method = RequestMethod.POST
+	)
+	public void integrationExceptionWithContentService(
+			@RequestParam
+			final String code,
+			@RequestParam
+			final String content) throws IntegrationException {
+		throw new IntegrationException(new SimpleMessage(code, content));
+	}
+
+	/**
+	 * Test service.
+	 *
+	 * @return Never returns.
+	 */
+	@RequestMapping(
+			path = "class-cast",
+			method = RequestMethod.POST
+	)
+	public String classCastExceptionService() {
+		final Object value = new LinkedHashMap<>(Map.of("key", "value"));
+		return (String) value;
 	}
 
 	/**
