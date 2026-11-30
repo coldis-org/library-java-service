@@ -30,11 +30,16 @@ return text from upstream services or providers, none of which is meant for thos
   message relayed from a called service gets a reference of this service.
 - The full exception (message and stack trace) is logged at `error` with the same reference, so a
   client quoting it leads to the log line.
+- A kept localized integration message is returned with its parameters, as before: put only values
+  that are safe to show to clients in the parameters of localized messages.
 - Status codes and `Retry-After` headers don't change.
 - Business and validation messages are returned as before: they are written for clients.
 
 The generic content is the message service's `error.unexpected` message, with the reference as its
 `{0}` argument. Without one, it is `An unexpected error occurred. Reference: <reference>.`
+
+`ControllerExceptionHandler.setExposeDetails` changes the setting at runtime, for every request at
+once. It exists for tests: configure services through the property.
 
 Services that call a service with `false` through the generated clients receive the generic message
 in the `IntegrationException` they get, so their own logs show the reference, not the detail: find

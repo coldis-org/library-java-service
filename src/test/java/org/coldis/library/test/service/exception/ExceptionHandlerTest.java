@@ -17,7 +17,9 @@ import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.TestWithContainer;
 import org.coldis.library.test.service.ContainerTestHelper;
 import org.junit.jupiter.api.Assertions;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.Isolated;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -30,8 +32,10 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 
 /**
- * Exception handler test.
+ * Exception handler test. Isolated: {@link #testDetailsHidden()} switches the
+ * shared handler, so no other test class may run while it does.
  */
+@Isolated
 @TestWithContainer(reuse = true, stopDelay = ContainerTestHelper.CONTAINER_STOP_DELAY_SECONDS)
 @ExtendWith(StartTestWithContainerExtension.class)
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
@@ -210,6 +214,7 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 	 * @throws Exception If the test fails.
 	 */
 	@Test
+	@DisplayName("Unexpected, parsing and integration errors return their text by default")
 	public void testDetailsExposedByDefault() throws Exception {
 		Assertions.assertTrue(this.controllerExceptionHandler.getExposeDetails());
 		// An unexpected error returns the exception message.
@@ -221,6 +226,7 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 		// A request parsing error returns the parser message.
 		final HttpResponse<String> parseResponse = this.postMismatchedBody();
 		Assertions.assertEquals(500, parseResponse.statusCode());
+		Assertions.assertEquals("30", parseResponse.headers().firstValue("Retry-After").orElse(null));
 		Assertions.assertTrue(parseResponse.body().contains("JSON parse error"));
 		// An integration error returns its internal message.
 		final IntegrationException integrationException = Assertions.assertThrows(IntegrationException.class,
@@ -238,9 +244,8 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 	 * @throws Exception If the test fails.
 	 */
 	@Test
+	@DisplayName("With details hidden, unexpected, parsing and integration errors return a generic message with a logged reference")
 	public void testDetailsHidden() throws Exception {
-		// Other test classes may run in parallel and see hidden details while this
-		// test runs: they assert status codes only, which do not change.
 		final Logger handlerLogger = (Logger) LoggerFactory.getLogger(ControllerExceptionHandler.class);
 		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
@@ -260,6 +265,7 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 			// status code.
 			final HttpResponse<String> parseResponse = this.postMismatchedBody();
 			Assertions.assertEquals(500, parseResponse.statusCode());
+			Assertions.assertEquals("30", parseResponse.headers().firstValue("Retry-After").orElse(null));
 			Assertions.assertFalse(parseResponse.body().contains("JSON parse error"));
 			Assertions.assertTrue(parseResponse.body().contains("error.unexpected"));
 			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(parseResponse.body()), "JSON parse error");
@@ -271,6 +277,16 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 			Assertions.assertEquals("error.unexpected", integrationException.getInternalMessage().getCode());
 			Assertions.assertFalse(integrationException.getMessage().contains("internal detail"));
 			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(integrationException.getMessage()), "internal detail");
+
+			// A generic message relayed from an upstream service gets a reference of
+			// this service.
+			final String upstreamReference = "00000000-0000-0000-0000-000000000000";
+			final IntegrationException relayedException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.integrationExceptionWithContentService("error.unexpected",
+							"An unexpected error occurred. Reference: " + upstreamReference + "."));
+			final String relayedReference = ExceptionHandlerTest.getReference(relayedException.getMessage());
+			Assertions.assertNotEquals(upstreamReference, relayedReference);
+			ExceptionHandlerTest.assertLogged(appender, relayedReference, upstreamReference);
 
 			// An integration error with a localized message keeps it.
 			final IntegrationException localizedIntegrationException = Assertions.assertThrows(IntegrationException.class,

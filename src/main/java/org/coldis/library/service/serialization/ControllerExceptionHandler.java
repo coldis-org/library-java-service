@@ -75,7 +75,9 @@ public class ControllerExceptionHandler {
 
 	/**
 	 * Sets whether unexpected and integration errors return their internal text
-	 * to clients.
+	 * to clients. The property is the setting's source: this setter exists for
+	 * tests, which switch it on the shared handler instead of starting another
+	 * Spring context. It applies to every request at once.
 	 *
 	 * @param exposeDetails Whether unexpected and integration errors return their
 	 *                          internal text to clients.
@@ -95,20 +97,17 @@ public class ControllerExceptionHandler {
 	}
 
 	/**
-	 * Whether a message code resolves to a message of the message service (a
-	 * message meant for clients), rather than to the code itself. The unexpected
-	 * error code never counts: an upstream generic message carries the upstream
-	 * reference, not this service's.
+	 * Gets the message service's message for a message code and parameters.
 	 *
 	 * @param  message Message.
-	 * @return         Whether the message code resolves to a message of the
-	 *                 message service.
+	 * @return         The message service's message, or null if the code has
+	 *                 none (the message service then answers the code itself).
 	 */
-	private Boolean isLocalized(
+	private String getLocalizedMessage(
 			final SimpleMessage message) {
-		return (message != null) && StringUtils.isNotBlank(message.getCode())
-				&& !Objects.equals(ControllerExceptionHandler.UNEXPECTED_ERROR_CODE, message.getCode())
-				&& !Objects.equals(message.getCode(), this.messageService.getMessage(message.getCode(), message.getParameters()));
+		final String localizedMessage = ((message == null) || StringUtils.isBlank(message.getCode()) ? null
+				: this.messageService.getMessage(message.getCode(), message.getParameters()));
+		return ((localizedMessage == null) || Objects.equals(message.getCode(), localizedMessage) ? null : localizedMessage);
 	}
 
 	/**
@@ -119,12 +118,12 @@ public class ControllerExceptionHandler {
 	 */
 	protected SimpleMessage enrichMessage(
 			final SimpleMessage message) {
-		// The default message is the original one.
-		String actualMessage = this.messageService.getMessage(message.getCode(), message.getParameters());
-		actualMessage = (Objects.equals(message.getCode(), actualMessage) && StringUtils.isNotBlank(message.getContent()) ? message.getContent()
-				: actualMessage);
+		// Uses the message service's message, else the original content, else the
+		// code.
+		final String localizedMessage = this.getLocalizedMessage(message);
+		message.setContent(localizedMessage != null ? localizedMessage
+				: (StringUtils.isNotBlank(message.getContent()) ? message.getContent() : message.getCode()));
 		// Returns the enriched message
-		message.setContent(actualMessage);
 		return message;
 	}
 
@@ -205,16 +204,21 @@ public class ControllerExceptionHandler {
 	public ResponseEntity<SimpleMessage[]> processIntegrationException(
 			final IntegrationException exception) {
 		SimpleMessage message = exception.getInternalMessage();
-		// If details are hidden and the message is not a localized one (meant for
-		// clients), returns a generic message with a reference instead.
-		if (this.isDetailsHidden() && !this.isLocalized(message)) {
+		final String localizedMessage = this.getLocalizedMessage(message);
+		// If details are hidden and the message has no localized message (meant for
+		// clients), returns a generic message with a reference instead. The
+		// unexpected error code never counts as localized: an upstream generic
+		// message carries the upstream reference, not this service's.
+		if (this.isDetailsHidden()
+				&& ((localizedMessage == null) || Objects.equals(ControllerExceptionHandler.UNEXPECTED_ERROR_CODE, message.getCode()))) {
 			final String reference = UUID.randomUUID().toString();
 			ControllerExceptionHandler.LOGGER.error("Integration exception returned (reference {}).", reference, exception);
 			message = this.createGenericMessage(reference);
 		}
-		// Otherwise, enriches the exception message.
+		// Otherwise, uses the localized message, else the original content.
 		else {
-			this.enrichMessage(message);
+			message.setContent(localizedMessage != null ? localizedMessage
+					: (StringUtils.isNotBlank(message.getContent()) ? message.getContent() : message.getCode()));
 			ControllerExceptionHandler.LOGGER.error("Integration exception returned.", exception);
 		}
 		// Returns the messages with the exception status code.
