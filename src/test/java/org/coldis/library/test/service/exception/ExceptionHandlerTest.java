@@ -250,6 +250,7 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
 		handlerLogger.addAppender(appender);
+		final Boolean previousExposeDetails = this.controllerExceptionHandler.getExposeDetails();
 		this.controllerExceptionHandler.setExposeDetails(false);
 		try {
 			// An unexpected error returns the generic message, and the exception is
@@ -308,7 +309,7 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 					.anyMatch(message -> message.getContent().equals("exceptiontestclass.attribute2: must not be empty")));
 		}
 		finally {
-			this.controllerExceptionHandler.setExposeDetails(true);
+			this.controllerExceptionHandler.setExposeDetails(previousExposeDetails);
 			handlerLogger.detachAppender(appender);
 		}
 	}

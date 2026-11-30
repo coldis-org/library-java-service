@@ -111,6 +111,21 @@ public class ControllerExceptionHandler {
 	}
 
 	/**
+	 * Sets a message content: the localized message, else the original content,
+	 * else the code.
+	 *
+	 * @param message          Message.
+	 * @param localizedMessage The message service's message for the message, or
+	 *                             null if it has none.
+	 */
+	private void setContent(
+			final SimpleMessage message,
+			final String localizedMessage) {
+		message.setContent(localizedMessage != null ? localizedMessage
+				: (StringUtils.isNotBlank(message.getContent()) ? message.getContent() : message.getCode()));
+	}
+
+	/**
 	 * Enriches a message by its code and arguments.
 	 *
 	 * @param  message Message to be enriched.
@@ -120,9 +135,7 @@ public class ControllerExceptionHandler {
 			final SimpleMessage message) {
 		// Uses the message service's message, else the original content, else the
 		// code.
-		final String localizedMessage = this.getLocalizedMessage(message);
-		message.setContent(localizedMessage != null ? localizedMessage
-				: (StringUtils.isNotBlank(message.getContent()) ? message.getContent() : message.getCode()));
+		this.setContent(message, this.getLocalizedMessage(message));
 		// Returns the enriched message
 		return message;
 	}
@@ -217,8 +230,7 @@ public class ControllerExceptionHandler {
 		}
 		// Otherwise, uses the localized message, else the original content.
 		else {
-			message.setContent(localizedMessage != null ? localizedMessage
-					: (StringUtils.isNotBlank(message.getContent()) ? message.getContent() : message.getCode()));
+			this.setContent(message, localizedMessage);
 			ControllerExceptionHandler.LOGGER.error("Integration exception returned.", exception);
 		}
 		// Returns the messages with the exception status code.
