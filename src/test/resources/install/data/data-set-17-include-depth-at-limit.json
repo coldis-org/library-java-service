@@ -5,7 +5,7 @@
 	"searchOperationPath": "{property1}/{property2}/by-key",
 	"data": [
 		{
-			"$include": "file:${property:java.io.tmpdir}/coldis-data-installer-include-depth/chain-2.json"
+			"$include": "classpath:install/include/depth/chain-2.json"
 		}
 	]
 }

@@ -1,8 +1,5 @@
 package org.coldis.library.test.service.installer;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -504,54 +501,26 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * Folder of the generated include chain (the data sets point at it through
-	 * "file:${java.io.tmpdir}/...").
-	 */
-	private static final Path INCLUDE_CHAIN_DIRECTORY = Path.of(System.getProperty("java.io.tmpdir"), "coldis-data-installer-include-depth");
-
-	/**
-	 * Length of the generated include chain: chain-1.json includes chain-2.json, and so on, and the last
-	 * one holds the object. Including chain-2.json nests the maximum allowed; chain-1.json, one more.
-	 */
-	private static final int INCLUDE_CHAIN_LENGTH = 33;
-
-	/**
-	 * Writes the include chain (generated, rather than 33 fixture files).
-	 *
-	 * @throws IOException If the chain cannot be written.
-	 */
-	private void writeIncludeChain() throws IOException {
-		Files.createDirectories(DataInstallerTest.INCLUDE_CHAIN_DIRECTORY);
-		for (int level = 1; level <= DataInstallerTest.INCLUDE_CHAIN_LENGTH; level++) {
-			final String content = (level < DataInstallerTest.INCLUDE_CHAIN_LENGTH)
-					? "{ \"$include\": \"file:" + DataInstallerTest.INCLUDE_CHAIN_DIRECTORY.resolve("chain-" + (level + 1) + ".json") + "\" }"
-					: "{ \"property1\": 30, \"property2\": 40, \"property3\": \"deep\" }";
-			Files.writeString(DataInstallerTest.INCLUDE_CHAIN_DIRECTORY.resolve("chain-" + level + ".json"), content);
-		}
-	}
-
-	/**
-	 * Includes nested one level deeper than allowed fail the data set.
+	 * Includes nested one level deeper than allowed fail the data set (install/include/depth/chain-1.json
+	 * includes chain-2.json, and so on up to chain-33.json, which holds the object).
 	 *
 	 * @throws Exception If the test fails.
 	 */
 	@Test
 	@DisplayName("JSON includes: nesting deeper than the limit fails the data set, installing nothing")
 	public void testJsonIncludeDeeperThanLimit() throws Exception {
-		this.writeIncludeChain();
 		this.assertIncludeFailure("data-set-16-include-depth-limit.json", new DataInstallerTestEntityKey(31, 41),
 				"Includes are nested deeper than 32 levels");
 	}
 
 	/**
-	 * Includes nested exactly as deep as allowed are resolved.
+	 * Includes nested exactly as deep as allowed are resolved (from chain-2.json: 32 levels).
 	 *
 	 * @throws Exception If the test fails.
 	 */
 	@Test
 	@DisplayName("JSON includes: nesting exactly at the limit is resolved")
 	public void testJsonIncludeAtLimit() throws Exception {
-		this.writeIncludeChain();
 		this.dataInstaller.install("data-set-17-include-depth-at-limit.json");
 		final DataInstallerTestEntity expectedEntity = new DataInstallerTestEntity(30, 40, "deep");
 		Assertions.assertTrue(TestHelper.waitUntilValid(() -> this.testRepository.findById(new DataInstallerTestEntityKey(30, 40)).orElse(null),

@@ -10,7 +10,7 @@
 			"property3": "valid"
 		},
 		{
-			"$include": "file:${property:java.io.tmpdir}/coldis-data-installer-include-depth/chain-1.json"
+			"$include": "classpath:install/include/depth/chain-1.json"
 		}
 	]
 }

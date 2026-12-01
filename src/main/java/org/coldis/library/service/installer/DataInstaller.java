@@ -501,8 +501,11 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
-	 * Identifies a resource included by a data set the same way for every spelling of its location
-	 * (<code>classpath:a.json</code>, <code>classpath:/a.json</code>, ...), to detect include cycles.
+	 * Identifies a resource included by a data set, to detect include cycles: its URI as the resource
+	 * loader resolves it (which cleans the path, so <code>classpath:a.json</code> and
+	 * <code>classpath:/a.json</code> are the same resource), normalized. Spellings with different
+	 * prefixes (<code>file:</code> and <code>classpath:</code> for one file) are not matched; a cycle
+	 * through them still fails, at the include depth limit.
 	 *
 	 * @param  location The resource location.
 	 * @return          The resource identifier (its normalized URI).
