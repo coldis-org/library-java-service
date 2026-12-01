@@ -118,7 +118,7 @@ public class IpAddressRangeTest {
 	 */
 	@Test
 	@DisplayName("family mismatch and IPv4-mapped addresses")
-	public void testFamilies() {
+	public void testFamilyMismatchAndIpv4MappedAddresses() {
 		Assertions.assertFalse(IpAddressRangeTest.isInRange("0.0.0.0/0", "::1"));
 		Assertions.assertFalse(IpAddressRangeTest.isInRange("::/0", "192.0.2.1"));
 		Assertions.assertFalse(IpAddressRangeTest.isInRange("::/0", "::ffff:192.0.2.1"));

@@ -41,7 +41,8 @@ import jakarta.servlet.http.HttpServletRequest;
  * configured instance is also kept statically
  * ({@link #getConfiguredClientIpAddressResolver()}) for code that is not a bean
  * and cannot have it injected, such as aspects and objects built outside the
- * context. Beans should have it injected.
+ * context. Beans should have it injected. It is process-wide: with several
+ * application contexts in one process, the last one to start sets it.
  */
 public class ClientIpAddressResolver {
 
@@ -249,6 +250,8 @@ public class ClientIpAddressResolver {
 			final HttpServletRequest request) {
 		final String connectionRemoteAddress = request.getRemoteAddr();
 		String clientIpAddressHeaderValue = null;
+		// Only saves reading the header of an untrusted connection: the resolution
+		// below checks the connection again and decides on its own.
 		if (this.isConnectionFromTrustedProxy(connectionRemoteAddress)) {
 			final Enumeration<String> clientIpAddressHeaderValues = request.getHeaders(this.clientIpAddressHeaderName);
 			clientIpAddressHeaderValue = (clientIpAddressHeaderValues == null ? null : String.join(",", Collections.list(clientIpAddressHeaderValues)));

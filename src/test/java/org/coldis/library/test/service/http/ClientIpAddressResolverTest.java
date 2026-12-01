@@ -305,7 +305,7 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 	 */
 	@Test
 	@DisplayName("the properties: defaults, configured values and an invalid range")
-	public void testProperties() {
+	public void testPropertiesDefaultsConfiguredValuesAndInvalidRangeFailsStartup() {
 		final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner().withUserConfiguration(ClientIpAddressAutoConfiguration.class);
 		try {
 			contextRunner.run(context -> {
