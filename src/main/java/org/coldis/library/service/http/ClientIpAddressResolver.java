@@ -1,0 +1,223 @@
+package org.coldis.library.service.http;
+
+import java.net.InetAddress;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.List;
+import java.util.Objects;
+
+import org.apache.commons.lang3.StringUtils;
+
+import jakarta.servlet.http.HttpServletRequest;
+
+/**
+ * Resolves the IP address of the client of a request, trusting the client IP
+ * address header ({@value #DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME} by default)
+ * only when the connection comes from a trusted proxy.
+ * <ul>
+ * <li>A connection from an address outside the trusted proxy ranges is the
+ * client: its address is returned and every header is ignored.</li>
+ * <li>A connection from a trusted proxy: the values of the header are joined,
+ * split on commas and walked from right to left (nearest hop first). Entries
+ * that are trusted proxies themselves are skipped, and the first one that is
+ * not is the client. The walk stops at an entry that is not an IP address
+ * literal, and the last address accepted (or the connection address, if none)
+ * is returned. If every entry is a trusted proxy, the leftmost is returned;
+ * without the header, the connection address.</li>
+ * </ul>
+ * Text from the header is never returned as is: addresses come back normalized
+ * ({@link InetAddress#getHostAddress()}), IPv4-mapped IPv6 addresses as IPv4.
+ * With no trusted proxy ranges (the default), the header is never read.
+ */
+public class ClientIpAddressResolver {
+
+	/**
+	 * Default client IP address header.
+	 */
+	public static final String DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME = "X-Forwarded-For";
+
+	/**
+	 * Resolver of the last configuration ({@link ClientIpAddressAutoConfiguration});
+	 * before any, one that trusts no proxy.
+	 */
+	private static volatile ClientIpAddressResolver configuredClientIpAddressResolver = new ClientIpAddressResolver(List.of(),
+			ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME);
+
+	/**
+	 * Address ranges of the trusted proxies.
+	 */
+	private volatile List<IpAddressRange> trustedProxyAddressRanges;
+
+	/**
+	 * Client IP address header.
+	 */
+	private final String clientIpAddressHeaderName;
+
+	/**
+	 * Resolver.
+	 *
+	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
+	 *                                       (CIDR ranges or single addresses;
+	 *                                       blank entries are left out).
+	 * @param  clientIpAddressHeaderName Client IP address header (the default
+	 *                                       one if blank).
+	 * @throws IllegalArgumentException  If a range is not valid.
+	 */
+	public ClientIpAddressResolver(final List<String> trustedProxyAddressRanges, final String clientIpAddressHeaderName) {
+		this.setTrustedProxyAddressRanges(trustedProxyAddressRanges);
+		this.clientIpAddressHeaderName = (StringUtils.isBlank(clientIpAddressHeaderName) ? ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME
+				: clientIpAddressHeaderName.strip());
+	}
+
+	/**
+	 * Gets the resolver of the last configuration; before any, one that trusts no
+	 * proxy (so it always returns the connection address).
+	 *
+	 * @return The configured resolver.
+	 */
+	public static ClientIpAddressResolver getConfiguredClientIpAddressResolver() {
+		return ClientIpAddressResolver.configuredClientIpAddressResolver;
+	}
+
+	/**
+	 * Sets the resolver of the configuration.
+	 *
+	 * @param configuredClientIpAddressResolver The configured resolver.
+	 */
+	public static void setConfiguredClientIpAddressResolver(
+			final ClientIpAddressResolver configuredClientIpAddressResolver) {
+		ClientIpAddressResolver.configuredClientIpAddressResolver = Objects.requireNonNull(configuredClientIpAddressResolver);
+	}
+
+	/**
+	 * Sets the address ranges of the trusted proxies (also meant for tests).
+	 *
+	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
+	 *                                       (CIDR ranges or single addresses;
+	 *                                       blank entries are left out).
+	 * @throws IllegalArgumentException  If a range is not valid.
+	 */
+	public void setTrustedProxyAddressRanges(
+			final List<String> trustedProxyAddressRanges) {
+		this.trustedProxyAddressRanges = (trustedProxyAddressRanges == null ? List.of()
+				: trustedProxyAddressRanges.stream().filter(StringUtils::isNotBlank).map(IpAddressRange::parse).toList());
+	}
+
+	/**
+	 * Gets the client IP address header.
+	 *
+	 * @return The client IP address header.
+	 */
+	public String getClientIpAddressHeaderName() {
+		return this.clientIpAddressHeaderName;
+	}
+
+	/**
+	 * If an address is in a trusted proxy range.
+	 *
+	 * @param  address Address.
+	 * @return         If the address is in a trusted proxy range.
+	 */
+	private boolean isTrustedProxyAddress(
+			final InetAddress address) {
+		final List<IpAddressRange> currentTrustedProxyAddressRanges = this.trustedProxyAddressRanges;
+		return (address != null) && currentTrustedProxyAddressRanges.stream().anyMatch(trustedProxyAddressRange -> trustedProxyAddressRange.contains(address));
+	}
+
+	/**
+	 * If a connection comes from a trusted proxy.
+	 *
+	 * @param  connectionRemoteAddress Remote address of the connection.
+	 * @return                         If the connection comes from a trusted proxy
+	 *                                 (false if the address is not an IP address
+	 *                                 literal).
+	 */
+	public boolean isConnectionFromTrustedProxy(
+			final String connectionRemoteAddress) {
+		return this.isTrustedProxyAddress(IpAddressRange.parseIpAddressLiteral(connectionRemoteAddress));
+	}
+
+	/**
+	 * Walks the client IP address header from right to left (see the class
+	 * description).
+	 *
+	 * @param  connectionClientIpAddress  Normalized connection address (returned
+	 *                                        if no entry is accepted).
+	 * @param  clientIpAddressHeaderValue Client IP address header (all its values
+	 *                                        joined by commas).
+	 * @return                            The client IP address.
+	 */
+	private String resolveClientIpAddressFromHeader(
+			final String connectionClientIpAddress,
+			final String clientIpAddressHeaderValue) {
+		String resolvedClientIpAddress = connectionClientIpAddress;
+		final String[] headerEntries = clientIpAddressHeaderValue.split(",", -1);
+		boolean isWalkingHeaderEntries = true;
+		for (Integer headerEntryIndex = headerEntries.length - 1; isWalkingHeaderEntries && (headerEntryIndex >= 0); headerEntryIndex--) {
+			final InetAddress headerEntryAddress = IpAddressRange.parseIpAddressLiteral(headerEntries[headerEntryIndex]);
+			if (headerEntryAddress == null) {
+				isWalkingHeaderEntries = false;
+			}
+			else {
+				resolvedClientIpAddress = headerEntryAddress.getHostAddress();
+				isWalkingHeaderEntries = this.isTrustedProxyAddress(headerEntryAddress);
+			}
+		}
+		return resolvedClientIpAddress;
+	}
+
+	/**
+	 * Resolves the IP address of the client (see the class description).
+	 *
+	 * @param  connectionRemoteAddress    Remote address of the connection.
+	 * @param  clientIpAddressHeaderValue Client IP address header (all its values
+	 *                                        joined by commas; may be
+	 *                                        {@code null}).
+	 * @return                            The client IP address (normalized), or
+	 *                                    {@code null} if the connection address
+	 *                                    is blank. A connection address that is
+	 *                                    not an IP address literal (which comes
+	 *                                    from the server, not the client) is
+	 *                                    returned as it is, and the header is
+	 *                                    ignored.
+	 */
+	public String resolveClientIpAddress(
+			final String connectionRemoteAddress,
+			final String clientIpAddressHeaderValue) {
+		String resolvedClientIpAddress = null;
+		if (StringUtils.isNotBlank(connectionRemoteAddress)) {
+			final InetAddress connectionAddress = IpAddressRange.parseIpAddressLiteral(connectionRemoteAddress);
+			if (connectionAddress == null) {
+				resolvedClientIpAddress = connectionRemoteAddress.strip();
+			}
+			else {
+				resolvedClientIpAddress = connectionAddress.getHostAddress();
+				if (this.isTrustedProxyAddress(connectionAddress) && StringUtils.isNotBlank(clientIpAddressHeaderValue)) {
+					resolvedClientIpAddress = this.resolveClientIpAddressFromHeader(resolvedClientIpAddress, clientIpAddressHeaderValue);
+				}
+			}
+		}
+		return resolvedClientIpAddress;
+	}
+
+	/**
+	 * Resolves the IP address of the client of a request (see the class
+	 * description). The header is read only when the connection comes from a
+	 * trusted proxy.
+	 *
+	 * @param  request Request.
+	 * @return         The client IP address (normalized), or {@code null} if the
+	 *                 request has no remote address.
+	 */
+	public String resolveClientIpAddress(
+			final HttpServletRequest request) {
+		final String connectionRemoteAddress = request.getRemoteAddr();
+		String clientIpAddressHeaderValue = null;
+		if (this.isConnectionFromTrustedProxy(connectionRemoteAddress)) {
+			final Enumeration<String> clientIpAddressHeaderValues = request.getHeaders(this.clientIpAddressHeaderName);
+			clientIpAddressHeaderValue = (clientIpAddressHeaderValues == null ? null : String.join(",", Collections.list(clientIpAddressHeaderValues)));
+		}
+		return this.resolveClientIpAddress(connectionRemoteAddress, clientIpAddressHeaderValue);
+	}
+
+}
