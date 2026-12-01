@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Objects;
 
 import org.apache.commons.lang3.StringUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -28,8 +30,25 @@ import jakarta.servlet.http.HttpServletRequest;
  * Text from the header is never returned as is: addresses come back normalized
  * ({@link InetAddress#getHostAddress()}), IPv4-mapped IPv6 addresses as IPv4.
  * With no trusted proxy ranges (the default), the header is never read.
+ * <p>
+ * Every trusted proxy must append the address it received the connection from
+ * to the header (as {@code X-Forwarded-For} is meant to be used), or set the
+ * header itself, dropping what the client sent; otherwise the rightmost entry
+ * is text the client wrote. Behind a proxy that sets a single-value header
+ * instead (such as {@code X-Real-IP}), configure that header.
+ * <p>
+ * The resolver is a bean ({@link ClientIpAddressAutoConfiguration}); the
+ * configured instance is also kept statically
+ * ({@link #getConfiguredClientIpAddressResolver()}) for code that is not a bean
+ * and cannot have it injected, such as aspects and objects built outside the
+ * context. Beans should have it injected.
  */
 public class ClientIpAddressResolver {
+
+	/**
+	 * Logger.
+	 */
+	private static final Logger LOGGER = LoggerFactory.getLogger(ClientIpAddressResolver.class);
 
 	/**
 	 * Default client IP address header.
@@ -64,9 +83,23 @@ public class ClientIpAddressResolver {
 	 * @throws IllegalArgumentException  If a range is not valid.
 	 */
 	public ClientIpAddressResolver(final List<String> trustedProxyAddressRanges, final String clientIpAddressHeaderName) {
-		this.setTrustedProxyAddressRanges(trustedProxyAddressRanges);
+		this.trustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
 		this.clientIpAddressHeaderName = (StringUtils.isBlank(clientIpAddressHeaderName) ? ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME
 				: clientIpAddressHeaderName.strip());
+	}
+
+	/**
+	 * Parses the address ranges of the trusted proxies.
+	 *
+	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
+	 *                                       (blank entries are left out).
+	 * @return                           The parsed ranges.
+	 * @throws IllegalArgumentException  If a range is not valid.
+	 */
+	private static List<IpAddressRange> parseTrustedProxyAddressRanges(
+			final List<String> trustedProxyAddressRanges) {
+		return (trustedProxyAddressRanges == null ? List.of()
+				: trustedProxyAddressRanges.stream().filter(StringUtils::isNotBlank).map(IpAddressRange::parse).toList());
 	}
 
 	/**
@@ -80,7 +113,8 @@ public class ClientIpAddressResolver {
 	}
 
 	/**
-	 * Sets the resolver of the configuration.
+	 * Sets the resolver of the configuration (meant for
+	 * {@link ClientIpAddressAutoConfiguration}, and for tests that put it back).
 	 *
 	 * @param configuredClientIpAddressResolver The configured resolver.
 	 */
@@ -90,7 +124,8 @@ public class ClientIpAddressResolver {
 	}
 
 	/**
-	 * Sets the address ranges of the trusted proxies (also meant for tests).
+	 * Sets the address ranges of the trusted proxies at runtime (meant for tests;
+	 * a refused list leaves the ranges as they were).
 	 *
 	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
 	 *                                       (CIDR ranges or single addresses;
@@ -99,8 +134,7 @@ public class ClientIpAddressResolver {
 	 */
 	public void setTrustedProxyAddressRanges(
 			final List<String> trustedProxyAddressRanges) {
-		this.trustedProxyAddressRanges = (trustedProxyAddressRanges == null ? List.of()
-				: trustedProxyAddressRanges.stream().filter(StringUtils::isNotBlank).map(IpAddressRange::parse).toList());
+		this.trustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
 	}
 
 	/**
@@ -156,6 +190,8 @@ public class ClientIpAddressResolver {
 		for (Integer headerEntryIndex = headerEntries.length - 1; isWalkingHeaderEntries && (headerEntryIndex >= 0); headerEntryIndex--) {
 			final InetAddress headerEntryAddress = IpAddressRange.parseIpAddressLiteral(headerEntries[headerEntryIndex]);
 			if (headerEntryAddress == null) {
+				ClientIpAddressResolver.LOGGER.debug("Client IP address header entry {} from a trusted proxy is not an IP address literal; the walk stops at {}.",
+						headerEntryIndex, resolvedClientIpAddress);
 				isWalkingHeaderEntries = false;
 			}
 			else {

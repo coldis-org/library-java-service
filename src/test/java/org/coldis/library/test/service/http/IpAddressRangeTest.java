@@ -137,11 +137,15 @@ public class IpAddressRangeTest {
 	@Test
 	@DisplayName("invalid ranges are refused")
 	public void testInvalidRanges() {
-		for (final String invalidRange : List.of("", " ", "/8", "10.0.0.0/", "10.0.0.0/33", "::/129", "10.0.0.0/-1", "10.0.0.0/8/8", "10.0.0.0/a",
+		for (final String blankRange : List.of("", " ")) {
+			final IllegalArgumentException exception = Assertions.assertThrows(IllegalArgumentException.class, () -> IpAddressRange.parse(blankRange));
+			Assertions.assertTrue(exception.getMessage().startsWith("Empty"), exception::getMessage);
+		}
+		for (final String invalidRange : List.of("/8", "10.0.0.0/", "10.0.0.0/33", "::/129", "10.0.0.0/-1", "10.0.0.0/8/8", "10.0.0.0/a",
 				"10.0.0.0/1000", "proxy.example", "proxy.example/24", "10.0.0/8", "[::1]", "[::1]/128", "fe80::1%eth0/64", "::ffff:10.0.0.0/95")) {
 			final IllegalArgumentException exception = Assertions.assertThrows(IllegalArgumentException.class, () -> IpAddressRange.parse(invalidRange),
 					invalidRange);
-			Assertions.assertTrue(exception.getMessage().startsWith("Empty") || exception.getMessage().contains(invalidRange.strip()), exception::getMessage);
+			Assertions.assertTrue(exception.getMessage().contains(invalidRange), exception::getMessage);
 		}
 		Assertions.assertThrows(IllegalArgumentException.class, () -> IpAddressRange.parse(null));
 	}

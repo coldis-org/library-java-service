@@ -23,6 +23,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 /**
  * Client IP address resolution on the running server: the test client connects
@@ -271,6 +272,30 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 		// An invalid range is refused, and the ranges stay as they were.
 		Assertions.assertThrows(IllegalArgumentException.class, () -> resolver.setTrustedProxyAddressRanges(List.of("10.0.0.0/8", "10.0.0.0/33")));
 		Assertions.assertTrue(resolver.isConnectionFromTrustedProxy("10.0.0.1"));
+		Assertions.assertTrue(resolver.isConnectionFromTrustedProxy("fd00::1"));
+	}
+
+	/**
+	 * A request is read through the configured header name, and only that one.
+	 */
+	@Test
+	@DisplayName("a request is read through the configured header")
+	public void testConfiguredHeaderOnRequest() {
+		final ClientIpAddressResolver realIpResolver = new ClientIpAddressResolver(List.of("10.0.0.0/8"), "X-Real-IP");
+		final MockHttpServletRequest proxiedRequest = new MockHttpServletRequest("GET", "/any");
+		proxiedRequest.setRemoteAddr("10.0.0.1");
+		proxiedRequest.addHeader("X-Real-IP", "203.0.113.20");
+		proxiedRequest.addHeader(ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME, "198.51.100.20");
+		Assertions.assertEquals("203.0.113.20", realIpResolver.resolveClientIpAddress(proxiedRequest));
+		final MockHttpServletRequest requestWithoutConfiguredHeader = new MockHttpServletRequest("GET", "/any");
+		requestWithoutConfiguredHeader.setRemoteAddr("10.0.0.1");
+		requestWithoutConfiguredHeader.addHeader(ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME, "198.51.100.20");
+		Assertions.assertEquals("10.0.0.1", realIpResolver.resolveClientIpAddress(requestWithoutConfiguredHeader));
+		// A connection from outside the trusted ranges ignores the configured header.
+		final MockHttpServletRequest directRequest = new MockHttpServletRequest("GET", "/any");
+		directRequest.setRemoteAddr("198.51.100.30");
+		directRequest.addHeader("X-Real-IP", "203.0.113.20");
+		Assertions.assertEquals("198.51.100.30", realIpResolver.resolveClientIpAddress(directRequest));
 	}
 
 	/**
