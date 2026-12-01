@@ -1,0 +1,16 @@
+{
+	"serviceOperationUrl": "http://localhost:${property:local.server.port}/test/data-installer",
+	"idProperties": ["property1", "property2"],
+	"searchProperties": ["property1", "property2"],
+	"searchOperationPath": "{property1}/{property2}/by-key",
+	"data": [
+		{
+			"property1": 21,
+			"property2": 31,
+			"property3": "valid"
+		},
+		{
+			"$include": ["classpath:install/include/key-18.json", "classpath:install/include/key-18.json"]
+		}
+	]
+}
