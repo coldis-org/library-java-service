@@ -16,9 +16,9 @@ blocks it uses.
 {
 	"code": "group-a",
 	"settings": "${json:classpath:install/blocks/settings-v2.json}",
-	"thresholds": {
-		"$include": ["classpath:install/blocks/fraud-v3.json", "classpath:install/blocks/scr-v1.json"],
-		"credit.policy.score.lower": 0.4
+	"limits": {
+		"$include": ["classpath:install/blocks/limits-base-v3.json", "classpath:install/blocks/limits-regional-v1.json"],
+		"limits.maximum": 0.4
 	}
 }
 ```
