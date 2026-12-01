@@ -307,4 +307,105 @@ public class DataInstallerTest extends ContainerTestHelper {
 			installerLogger.detachAppender(appender);
 		}
 	}
+
+	/**
+	 * JSON includes: "$include" merges included objects (one location or a list), a property written in
+	 * the object replaces an included one, "${json:...}" replaces a whole string value by the included
+	 * JSON (a string or a number here), included resources get their "${property:...}" resolved and may
+	 * include others.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: objects merged, own properties win, values replaced, nested includes resolved")
+	public void testJsonIncludes() throws Exception {
+		this.dataInstaller.install("data-set-6-includes.json");
+		for (final DataInstallerTestEntity expectedEntity : List.of(new DataInstallerTestEntity(18, 28, "included-33"),
+				new DataInstallerTestEntity(19, 29, "own-value"), new DataInstallerTestEntity(20, 30, "nested"))) {
+			Assertions.assertTrue(TestHelper.waitUntilValid(
+					() -> this.testRepository.findById(new DataInstallerTestEntityKey(expectedEntity.getProperty1(), expectedEntity.getProperty2()))
+							.orElse(null),
+					data -> Objects.equals(expectedEntity, data), TestHelper.LONG_WAIT, TestHelper.SHORT_WAIT), expectedEntity.getProperty3());
+		}
+	}
+
+	/**
+	 * Installs a data set whose includes cannot be resolved, and asserts that the failure is logged with
+	 * the expected reason and that not even its valid object is installed.
+	 *
+	 * @param  dataSetName    The data set name.
+	 * @param  validObjectKey Key of the valid object in the data set (before the broken one).
+	 * @param  expectedReason Part of the expected failure message.
+	 * @throws Exception      If the test fails.
+	 */
+	private void assertIncludeFailure(
+			final String dataSetName,
+			final DataInstallerTestEntityKey validObjectKey,
+			final String expectedReason) throws Exception {
+		final Logger installerLogger = (Logger) LoggerFactory.getLogger(DataInstaller.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		installerLogger.addAppender(appender);
+		try {
+			this.dataInstaller.install(dataSetName);
+			Assertions.assertTrue(appender.list.stream()
+					.anyMatch(event -> Level.ERROR.equals(event.getLevel())
+							&& event.getFormattedMessage().equals("Data set '" + dataSetName + "' not installed: its includes could not be resolved.")
+							&& this.getPrintedText(event).contains(expectedReason)),
+					expectedReason);
+		}
+		finally {
+			installerLogger.detachAppender(appender);
+		}
+		Assertions.assertTrue(this.testRepository.findById(validObjectKey).isEmpty());
+	}
+
+	/**
+	 * Two includes defining the same property fail the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a property included twice fails the data set, installing nothing")
+	public void testJsonIncludeDuplicateProperty() throws Exception {
+		this.assertIncludeFailure("data-set-7-include-duplicate-property.json", new DataInstallerTestEntityKey(21, 31),
+				"Property 'property1' is included twice");
+	}
+
+	/**
+	 * A missing included resource fails the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a missing resource fails the data set, installing nothing")
+	public void testJsonIncludeMissingResource() throws Exception {
+		this.assertIncludeFailure("data-set-8-include-missing.json", new DataInstallerTestEntityKey(22, 32),
+				"Included resource 'classpath:install/include/missing.json' does not exist.");
+	}
+
+	/**
+	 * An include cycle fails the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a cycle fails the data set, installing nothing")
+	public void testJsonIncludeCycle() throws Exception {
+		this.assertIncludeFailure("data-set-9-include-cycle.json", new DataInstallerTestEntityKey(23, 33),
+				"Include cycle: classpath:install/include/cycle-a.json -> classpath:install/include/cycle-b.json -> classpath:install/include/cycle-a.json.");
+	}
+
+	/**
+	 * A JSON placeholder that is only part of a string fails the data set (rather than being installed as
+	 * literal text).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a placeholder inside a longer string fails the data set, installing nothing")
+	public void testJsonIncludePartialPlaceholder() throws Exception {
+		this.assertIncludeFailure("data-set-10-include-partial-placeholder.json", new DataInstallerTestEntityKey(24, 34),
+				"placeholder must be the whole string value");
+	}
 }

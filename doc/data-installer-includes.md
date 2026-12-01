@@ -1,0 +1,42 @@
+# Data installer JSON includes
+
+A data set (`install/data/*.json`) can reference JSON kept in other resources instead of copying
+it. Typical use: many objects share the same blocks of configuration, and each object names the
+blocks it uses.
+
+## Syntax
+
+- **Whole value:** a string value that is exactly `"${json:<location>}"` is replaced by the JSON in
+  that resource: an object, an array or a scalar.
+- **Merge:** an object's `"$include"` (one location or a list of them) merges the JSON objects in
+  those resources into the object, in list order. A property written in the object itself replaces
+  an included one.
+
+```json
+{
+	"code": "group-a",
+	"settings": "${json:classpath:install/blocks/settings-v2.json}",
+	"thresholds": {
+		"$include": ["classpath:install/blocks/fraud-v3.json", "classpath:install/blocks/scr-v1.json"],
+		"credit.policy.score.lower": 0.4
+	}
+}
+```
+
+Locations are Spring resource locations, like `${resource:...}`. Keep included files outside
+`install/data`: everything there is installed as a data set.
+
+## Rules
+
+- Included resources go through the same `${resource:...}` and `${property:...}` substitution as data
+  sets, and may include other resources.
+- Any of these **fails the whole data set**: a missing resource, a resource that is not JSON, two
+  includes defining the same property, an `"$include"` of something that is not an object, an
+  include cycle, or a `${json:...}` that is only part of a string. Nothing in that data set is
+  installed (part of an object would be worse than none of it). The failure is logged as an error
+  naming the data set and the reason. The other data sets are still installed.
+- A data set containing neither `$include` nor `${json:` is installed from its exact text, as before.
+  One that does is parsed and written again before installation.
+- Includes are resolved before installation, so an object is installed with the content of its
+  included resources at that moment. Changing a shared resource changes every object that includes
+  it on the next installation.

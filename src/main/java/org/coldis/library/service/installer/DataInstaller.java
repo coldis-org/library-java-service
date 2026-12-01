@@ -1,6 +1,9 @@
 package org.coldis.library.service.installer;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -467,42 +470,113 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
+	 * Resolves the text placeholders of a data set or included resource: <code>${resource:...}</code>
+	 * (the resource content as a JSON string) and <code>${property:...}</code>.
+	 *
+	 * @param  content The content.
+	 * @return         The content with the text placeholders resolved.
+	 */
+	private String resolveTextPlaceholders(
+			final String content) {
+		String resolvedContent = Pattern.compile(DataInstaller.RESOURCE_PATTERN).matcher(content)
+				.replaceAll(result -> this.getResourceContent(result.group(1)));
+		resolvedContent = Pattern.compile(DataInstaller.PROPERTY_PATTERN).matcher(resolvedContent)
+				.replaceAll(result -> this.valueResolver.resolveStringValue("${" + result.group(1) + "}"));
+		return resolvedContent;
+	}
+
+	/**
+	 * Reads a resource included by a data set, with its text placeholders resolved.
+	 *
+	 * @param  location The resource location.
+	 * @return          The resource content.
+	 */
+	private String readIncludedResource(
+			final String location) {
+		final Resource resource = this.resourcePatternResolver.getResource(location);
+		if (!resource.exists()) {
+			throw new IllegalArgumentException("Included resource '" + location + "' does not exist.");
+		}
+		try {
+			return this.resolveTextPlaceholders(StreamUtils.copyToString(resource.getInputStream(), StandardCharsets.UTF_8));
+		}
+		catch (final IOException exception) {
+			throw new UncheckedIOException("Included resource '" + location + "' could not be read.", exception);
+		}
+	}
+
+	/**
+	 * Resolves the JSON includes of a data set (see {@link DataSetIncludeResolver}).
+	 *
+	 * @param  dataSetName    The data set name.
+	 * @param  dataSetContent The data set content, text placeholders resolved.
+	 * @return                The data set content with its includes resolved, or <code>null</code> if
+	 *                        they cannot be (logged as an error: the data set is not installed).
+	 */
+	private String resolveIncludes(
+			final String dataSetName,
+			final String dataSetContent) {
+		String resolvedContent = null;
+		try {
+			resolvedContent = new DataSetIncludeResolver(this.objectMapper, this::readIncludedResource).resolve(dataSetContent);
+		}
+		// If an include cannot be resolved, the whole data set is left out (installing part of an object
+		// would be worse than installing none of it).
+		catch (final RuntimeException exception) {
+			DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its includes could not be resolved.", exception);
+		}
+		return resolvedContent;
+	}
+
+	/**
+	 * Installs the content of a data set (placeholders and includes resolved).
+	 *
+	 * @param  dataSetName    The data set name.
+	 * @param  dataSetContent The data set content.
+	 * @throws Exception      If the data set cannot be read.
+	 */
+	private void installDataSetContent(
+			final String dataSetName,
+			final String dataSetContent) throws Exception {
+		// Gets the installation metadata.
+		final DataInstallationMetadata dataSetMetadata = ObjectMapperHelper.deserialize(this.objectMapper, dataSetContent,
+				DataInstallationMetadata.class, false);
+		if (dataSetMetadata.getAsynchronously()) {
+			CompletableFuture.runAsync(new Runnable() {
+
+				@Override
+				public void run() {
+					DataInstaller.this.installDataSet(dataSetName, dataSetMetadata);
+				}
+			}, DataInstaller.THREAD_POOL);
+		}
+		else {
+			// Installs the data set.
+			this.installDataSet(dataSetName, dataSetMetadata);
+		}
+	}
+
+	/**
 	 * Processes and installs a single data set resource.
 	 *
-	 * @param dataSet The resource to install.
+	 * @param  dataSet   The resource to install.
+	 * @throws Exception If the data set cannot be read.
 	 */
 	private void installResource(
 			final Resource dataSet) throws Exception {
-		// Gets the data set content.
-		String dataSetContent = StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8"));
-		dataSetContent = Pattern.compile(DataInstaller.RESOURCE_PATTERN).matcher(dataSetContent)
-				.replaceAll(result -> this.getResourceContent(result.group(1)));
-		dataSetContent = Pattern.compile(DataInstaller.PROPERTY_PATTERN).matcher(dataSetContent)
-				.replaceAll(result -> this.valueResolver.resolveStringValue("${" + result.group(1) + "}"));
-		// Gets the installation metadata.
 		final String dataSetName = dataSet.getFilename();
-		final DataInstallationMetadata dataSetMetadata = ObjectMapperHelper.deserialize(this.objectMapper, dataSetContent,
-				DataInstallationMetadata.class, false);
 		// If the data should be ignored.
 		if (CollectionUtils.isNotEmpty(this.ignoreData)
 				&& this.ignoreData.stream().anyMatch(currentIgnoredData -> dataSetName.matches(currentIgnoredData))) {
 			// Logs it.
 			DataInstaller.LOGGER.info("Ignoring data installation for data set '" + dataSetName + "'.");
 		}
-		// If the data should not be ignored.
+		// Otherwise, installs it, unless its includes cannot be resolved.
 		else {
-			if (dataSetMetadata.getAsynchronously()) {
-				CompletableFuture.runAsync(new Runnable() {
-
-					@Override
-					public void run() {
-						DataInstaller.this.installDataSet(dataSetName, dataSetMetadata);
-					}
-				}, DataInstaller.THREAD_POOL);
-			}
-			else {
-				// Installs the data set.
-				this.installDataSet(dataSetName, dataSetMetadata);
+			final String dataSetContent = this.resolveIncludes(dataSetName,
+					this.resolveTextPlaceholders(StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8"))));
+			if (dataSetContent != null) {
+				this.installDataSetContent(dataSetName, dataSetContent);
 			}
 		}
 	}
