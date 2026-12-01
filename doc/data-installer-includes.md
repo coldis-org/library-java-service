@@ -32,11 +32,13 @@ Locations are Spring resource locations, like `${resource:...}`. Keep included f
   sets, and may include other resources.
 - Any of these **fails the whole data set**: a missing resource, a resource that is not JSON, two
   includes defining the same property, an `"$include"` of something that is not an object, an
-  include cycle, or a `${json:...}` that is only part of a string. Nothing in that data set is
+  include cycle (the same resource, however its location is spelled), includes nested more than 32
+  levels deep, or a `${json:...}` that is only part of a string. Nothing in that data set is
   installed (part of an object would be worse than none of it). The failure is logged as an error
   naming the data set and the reason. The other data sets are still installed.
-- A data set containing neither `$include` nor `${json:` is installed from its exact text, as before.
-  One that does is parsed and written again before installation.
+- A data set whose own text contains neither `$include` nor `${json:` is installed from its exact
+  text, as before, even if `${resource:...}` or `${property:...}` insert such text into it. One that
+  does is parsed and written again before installation.
 - Includes are resolved before installation, so an object is installed with the content of its
   included resources at that moment. Changing a shared resource changes every object that includes
   it on the next installation.

@@ -486,6 +486,38 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
+	 * Gets a resource included by a data set.
+	 *
+	 * @param  location The resource location.
+	 * @return          The resource.
+	 */
+	private Resource getIncludedResource(
+			final String location) {
+		final Resource resource = this.resourcePatternResolver.getResource(location);
+		if (!resource.exists()) {
+			throw new IllegalArgumentException("Included resource '" + location + "' does not exist.");
+		}
+		return resource;
+	}
+
+	/**
+	 * Identifies a resource included by a data set the same way for every spelling of its location
+	 * (<code>classpath:a.json</code>, <code>classpath:/a.json</code>, ...), to detect include cycles.
+	 *
+	 * @param  location The resource location.
+	 * @return          The resource identifier (its normalized URI).
+	 */
+	private String identifyIncludedResource(
+			final String location) {
+		try {
+			return this.getIncludedResource(location).getURI().normalize().toString();
+		}
+		catch (final IOException exception) {
+			throw new UncheckedIOException("Included resource '" + location + "' could not be identified.", exception);
+		}
+	}
+
+	/**
 	 * Reads a resource included by a data set, with its text placeholders resolved.
 	 *
 	 * @param  location The resource location.
@@ -493,12 +525,8 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	 */
 	private String readIncludedResource(
 			final String location) {
-		final Resource resource = this.resourcePatternResolver.getResource(location);
-		if (!resource.exists()) {
-			throw new IllegalArgumentException("Included resource '" + location + "' does not exist.");
-		}
 		try {
-			return this.resolveTextPlaceholders(StreamUtils.copyToString(resource.getInputStream(), StandardCharsets.UTF_8));
+			return this.resolveTextPlaceholders(StreamUtils.copyToString(this.getIncludedResource(location).getInputStream(), StandardCharsets.UTF_8));
 		}
 		catch (final IOException exception) {
 			throw new UncheckedIOException("Included resource '" + location + "' could not be read.", exception);
@@ -518,7 +546,8 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 			final String dataSetContent) {
 		String resolvedContent = null;
 		try {
-			resolvedContent = new DataSetIncludeResolver(this.objectMapper, this::readIncludedResource).resolve(dataSetContent);
+			resolvedContent = new DataSetIncludeResolver(this.objectMapper, this::identifyIncludedResource, this::readIncludedResource)
+					.resolve(dataSetContent);
 		}
 		// If an include cannot be resolved, the whole data set is left out (installing part of an object
 		// would be worse than installing none of it).
@@ -573,10 +602,18 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		}
 		// Otherwise, installs it, unless its includes cannot be resolved.
 		else {
-			final String dataSetContent = this.resolveIncludes(dataSetName,
-					this.resolveTextPlaceholders(StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8"))));
-			if (dataSetContent != null) {
+			final String originalContent = StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8"));
+			final String dataSetContent = this.resolveTextPlaceholders(originalContent);
+			// Only a data set whose own text may have includes is resolved (text inserted by the other
+			// placeholders does not turn includes on), and then installed from the resolved text.
+			if (!DataSetIncludeResolver.mayHaveIncludes(originalContent)) {
 				this.installDataSetContent(dataSetName, dataSetContent);
+			}
+			else {
+				final String resolvedContent = this.resolveIncludes(dataSetName, dataSetContent);
+				if (resolvedContent != null) {
+					this.installDataSetContent(dataSetName, resolvedContent);
+				}
 			}
 		}
 	}

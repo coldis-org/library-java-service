@@ -1,6 +1,7 @@
 package org.coldis.library.service.installer;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -23,16 +24,22 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  * those resources into it, in order. Two includes defining the same property is an error; a property
  * written in the object itself replaces an included one.</li>
  * </ul>
- * Included resources may include others. A cycle, a missing resource, a resource that is not JSON, an
- * <code>"$include"</code> of something that is not an object, or a <code>${json:}</code> placeholder
- * that is only part of a string fails the resolution. A data set with no include is returned unchanged.
+ * Included resources may include others. A cycle (the same resource, however its location is spelled),
+ * includes nested deeper than {@link #MAX_INCLUDE_DEPTH}, a missing resource, a resource that is not
+ * JSON, an <code>"$include"</code> of something that is not an object, or a <code>${json:}</code>
+ * placeholder that is only part of a string fails the resolution.
  */
-public class DataSetIncludeResolver {
+class DataSetIncludeResolver {
 
 	/**
 	 * Key of the property that merges JSON objects into the object holding it.
 	 */
-	public static final String INCLUDE_KEY = "$include";
+	static final String INCLUDE_KEY = "$include";
+
+	/**
+	 * Maximum include nesting.
+	 */
+	static final int MAX_INCLUDE_DEPTH = 32;
 
 	/**
 	 * Start of a JSON placeholder.
@@ -40,9 +47,9 @@ public class DataSetIncludeResolver {
 	private static final String JSON_PLACEHOLDER_START = "${json:";
 
 	/**
-	 * A string value that is exactly a JSON placeholder.
+	 * A JSON placeholder.
 	 */
-	private static final Pattern JSON_PLACEHOLDER = Pattern.compile("^\\$\\{json:([^\\}]+)\\}$");
+	private static final Pattern JSON_PLACEHOLDER = Pattern.compile("\\$\\{json:([^\\}]+)\\}");
 
 	/**
 	 * Object mapper.
@@ -50,21 +57,42 @@ public class DataSetIncludeResolver {
 	private final ObjectMapper objectMapper;
 
 	/**
-	 * Reads the text of a resource, given its location (failing if it does not exist).
+	 * Identifies a resource, given its location, the same way for every spelling of that location
+	 * (failing if it does not exist).
+	 */
+	private final Function<String, String> resourceIdentifier;
+
+	/**
+	 * Reads the text of a resource, given its location.
 	 */
 	private final Function<String, String> resourceReader;
 
 	/**
 	 * Constructor.
 	 *
-	 * @param objectMapper   Object mapper.
-	 * @param resourceReader Reads the text of a resource, given its location (failing if it does not
-	 *                           exist).
+	 * @param objectMapper       Object mapper.
+	 * @param resourceIdentifier Identifies a resource, given its location, the same way for every
+	 *                               spelling of that location (failing if it does not exist).
+	 * @param resourceReader     Reads the text of a resource, given its location.
 	 */
-	public DataSetIncludeResolver(final ObjectMapper objectMapper, final Function<String, String> resourceReader) {
+	DataSetIncludeResolver(final ObjectMapper objectMapper, final Function<String, String> resourceIdentifier,
+			final Function<String, String> resourceReader) {
 		super();
 		this.objectMapper = objectMapper;
+		this.resourceIdentifier = resourceIdentifier;
 		this.resourceReader = resourceReader;
+	}
+
+	/**
+	 * Whether a data set text may have includes. Only such data sets need {@link #resolve(String)}; check
+	 * the data set's own text, before other placeholders insert text into it.
+	 *
+	 * @param  dataSetContent The data set text.
+	 * @return                Whether it may have includes.
+	 */
+	static boolean mayHaveIncludes(
+			final String dataSetContent) {
+		return dataSetContent.contains(DataSetIncludeResolver.INCLUDE_KEY) || dataSetContent.contains(DataSetIncludeResolver.JSON_PLACEHOLDER_START);
 	}
 
 	/**
@@ -113,21 +141,27 @@ public class DataSetIncludeResolver {
 	 * Reads an included resource and resolves its own includes.
 	 *
 	 * @param  location     The resource location.
-	 * @param  includeChain The locations being included, outermost first (to detect cycles).
+	 * @param  includeChain The resources being included, outermost first (identifier to location as
+	 *                          written), to detect cycles.
 	 * @return              The resolved JSON.
 	 */
 	private JsonNode readIncluded(
 			final String location,
-			final List<String> includeChain) {
-		if (includeChain.contains(location)) {
-			throw new IllegalArgumentException("Include cycle: " + String.join(" -> ", includeChain) + " -> " + location + ".");
+			final Map<String, String> includeChain) {
+		final String resourceId = this.resourceIdentifier.apply(location);
+		if (includeChain.containsKey(resourceId)) {
+			throw new IllegalArgumentException("Include cycle: " + String.join(" -> ", includeChain.values()) + " -> " + location + ".");
 		}
-		includeChain.add(location);
+		if (includeChain.size() >= DataSetIncludeResolver.MAX_INCLUDE_DEPTH) {
+			throw new IllegalArgumentException(
+					"Includes are nested deeper than " + DataSetIncludeResolver.MAX_INCLUDE_DEPTH + " levels (at '" + location + "').");
+		}
+		includeChain.put(resourceId, location);
 		try {
 			return this.resolve(this.parse(this.resourceReader.apply(location), "Included resource '" + location + "'"), includeChain);
 		}
 		finally {
-			includeChain.remove(includeChain.size() - 1);
+			includeChain.remove(resourceId);
 		}
 	}
 
@@ -136,12 +170,12 @@ public class DataSetIncludeResolver {
 	 * properties.
 	 *
 	 * @param  object       The object.
-	 * @param  includeChain The locations being included, outermost first.
+	 * @param  includeChain The resources being included, outermost first.
 	 * @return              The resolved object.
 	 */
 	private ObjectNode resolveObject(
 			final ObjectNode object,
-			final List<String> includeChain) {
+			final Map<String, String> includeChain) {
 		final ObjectNode resolvedObject = this.objectMapper.createObjectNode();
 		// Merges the included objects, in order.
 		final JsonNode includeNode = object.get(DataSetIncludeResolver.INCLUDE_KEY);
@@ -174,12 +208,12 @@ public class DataSetIncludeResolver {
 	 * Resolves the includes of a JSON node.
 	 *
 	 * @param  node         The node.
-	 * @param  includeChain The locations being included, outermost first.
+	 * @param  includeChain The resources being included, outermost first.
 	 * @return              The resolved node.
 	 */
 	private JsonNode resolve(
 			final JsonNode node,
-			final List<String> includeChain) {
+			final Map<String, String> includeChain) {
 		JsonNode resolvedNode = node;
 		// An object.
 		if (node.isObject()) {
@@ -194,9 +228,11 @@ public class DataSetIncludeResolver {
 		// A string with a JSON placeholder.
 		else if (node.isTextual() && node.asText().contains(DataSetIncludeResolver.JSON_PLACEHOLDER_START)) {
 			final Matcher placeholder = DataSetIncludeResolver.JSON_PLACEHOLDER.matcher(node.asText());
+			// Only the placeholder is quoted: the rest of the string may hold resolved property values.
 			if (!placeholder.matches()) {
 				throw new IllegalArgumentException("A '" + DataSetIncludeResolver.JSON_PLACEHOLDER_START
-						+ "...}' placeholder must be the whole string value, but found it in: '" + node.asText() + "'.");
+						+ "...}' placeholder must be the whole string value, but one is part of a longer string"
+						+ (placeholder.reset().find() ? " ('" + placeholder.group() + "')." : "."));
 			}
 			resolvedNode = this.readIncluded(placeholder.group(1), includeChain);
 		}
@@ -207,24 +243,17 @@ public class DataSetIncludeResolver {
 	 * Resolves the includes of a data set.
 	 *
 	 * @param  dataSetContent The data set JSON (placeholders other than includes already resolved).
-	 * @return                The data set JSON with every include resolved, or the same text when it
-	 *                        has none.
+	 * @return                The data set JSON with every include resolved.
 	 */
-	public String resolve(
+	String resolve(
 			final String dataSetContent) {
-		String resolvedContent = dataSetContent;
-		// Only data sets that may have includes are parsed and written again, so the others keep their
-		// exact text (and its leniencies).
-		if (dataSetContent.contains(DataSetIncludeResolver.INCLUDE_KEY) || dataSetContent.contains(DataSetIncludeResolver.JSON_PLACEHOLDER_START)) {
-			final JsonNode resolvedDataSet = this.resolve(this.parse(dataSetContent, "The data set"), new ArrayList<>());
-			try {
-				resolvedContent = this.objectMapper.writeValueAsString(resolvedDataSet);
-			}
-			catch (final JsonProcessingException exception) {
-				throw new IllegalStateException("The resolved data set could not be written.", exception);
-			}
+		final JsonNode resolvedDataSet = this.resolve(this.parse(dataSetContent, "The data set"), new LinkedHashMap<>());
+		try {
+			return this.objectMapper.writeValueAsString(resolvedDataSet);
 		}
-		return resolvedContent;
+		catch (final JsonProcessingException exception) {
+			throw new IllegalStateException("The resolved data set could not be written.", exception);
+		}
 	}
 
 }

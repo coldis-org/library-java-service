@@ -14,13 +14,17 @@ import org.coldis.library.test.service.ContainerTestHelper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.containers.GenericContainer;
 
@@ -36,6 +40,7 @@ import ch.qos.logback.core.read.ListAppender;
 @TestWithContainer(reuse = true, stopDelay = ContainerTestHelper.CONTAINER_STOP_DELAY_SECONDS)
 @ExtendWith(StartTestWithContainerExtension.class)
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 public class DataInstallerTest extends ContainerTestHelper {
 
 	/**
@@ -90,11 +95,13 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * Tests the auto installation.
+	 * Tests the auto installation. Runs first: every test deletes the data afterwards, so the data
+	 * installed on startup is only there before any other test has run.
 	 *
 	 * @throws Exception If the test fails.
 	 */
 	@Test
+	@Order(1)
 	public void testAutoInstallation() throws Exception {
 		// For each test object.
 		for (final DataInstallerTestEntity testEntity : DataInstallerTest.ALL_DATA) {
@@ -336,9 +343,10 @@ public class DataInstallerTest extends ContainerTestHelper {
 	 * @param  dataSetName    The data set name.
 	 * @param  validObjectKey Key of the valid object in the data set (before the broken one).
 	 * @param  expectedReason Part of the expected failure message.
+	 * @return                The printed text of the failure.
 	 * @throws Exception      If the test fails.
 	 */
-	private void assertIncludeFailure(
+	private String assertIncludeFailure(
 			final String dataSetName,
 			final DataInstallerTestEntityKey validObjectKey,
 			final String expectedReason) throws Exception {
@@ -346,18 +354,20 @@ public class DataInstallerTest extends ContainerTestHelper {
 		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 		appender.start();
 		installerLogger.addAppender(appender);
+		final String failureText;
 		try {
 			this.dataInstaller.install(dataSetName);
-			Assertions.assertTrue(appender.list.stream()
-					.anyMatch(event -> Level.ERROR.equals(event.getLevel())
-							&& event.getFormattedMessage().equals("Data set '" + dataSetName + "' not installed: its includes could not be resolved.")
-							&& this.getPrintedText(event).contains(expectedReason)),
-					expectedReason);
+			failureText = appender.list.stream()
+					.filter(event -> Level.ERROR.equals(event.getLevel())
+							&& event.getFormattedMessage().equals("Data set '" + dataSetName + "' not installed: its includes could not be resolved."))
+					.map(this::getPrintedText).filter(printedText -> printedText.contains(expectedReason)).findFirst().orElse(null);
 		}
 		finally {
 			installerLogger.detachAppender(appender);
 		}
+		Assertions.assertNotNull(failureText, expectedReason);
 		Assertions.assertTrue(this.testRepository.findById(validObjectKey).isEmpty());
+		return failureText;
 	}
 
 	/**
@@ -405,7 +415,88 @@ public class DataInstallerTest extends ContainerTestHelper {
 	@Test
 	@DisplayName("JSON includes: a placeholder inside a longer string fails the data set, installing nothing")
 	public void testJsonIncludePartialPlaceholder() throws Exception {
-		this.assertIncludeFailure("data-set-10-include-partial-placeholder.json", new DataInstallerTestEntityKey(24, 34),
+		final String failureText = this.assertIncludeFailure("data-set-10-include-partial-placeholder.json", new DataInstallerTestEntityKey(24, 34),
 				"placeholder must be the whole string value");
+		// Only the placeholder is quoted, not the rest of the (resolved) string.
+		Assertions.assertTrue(failureText.contains("('${json:classpath:install/include/number-30.json}')"), failureText);
+		Assertions.assertFalse(failureText.contains("prefix"), failureText);
+	}
+
+	/**
+	 * An "$include" of a resource that is not an object fails the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: merging a non-object fails the data set, installing nothing")
+	public void testJsonIncludeNotObject() throws Exception {
+		this.assertIncludeFailure("data-set-11-include-not-object.json", new DataInstallerTestEntityKey(25, 35),
+				"Included resource 'classpath:install/include/number-30.json' must hold a JSON object");
+	}
+
+	/**
+	 * An "$include" that is neither a location nor a list of them fails the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a malformed '$include' value fails the data set, installing nothing")
+	public void testJsonIncludeMalformedValue() throws Exception {
+		this.assertIncludeFailure("data-set-12-include-malformed-value.json", new DataInstallerTestEntityKey(26, 36),
+				"'$include' must be a resource location or a list of them.");
+	}
+
+	/**
+	 * An included resource that is not valid JSON fails the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: an included resource with invalid JSON fails the data set, installing nothing")
+	public void testJsonIncludeInvalidJson() throws Exception {
+		this.assertIncludeFailure("data-set-13-include-invalid-json.json", new DataInstallerTestEntityKey(27, 37),
+				"Included resource 'classpath:install/include/invalid.json' is not valid JSON.");
+	}
+
+	/**
+	 * A cycle through the same resource spelled two ways ("classpath:x" and "classpath:/x") is detected,
+	 * failing the data set (rather than recursing until the stack overflows).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: a cycle through two spellings of one location fails the data set, installing nothing")
+	public void testJsonIncludeCycleThroughSpellings() throws Exception {
+		this.assertIncludeFailure("data-set-14-include-cycle-spellings.json", new DataInstallerTestEntityKey(28, 38),
+				"Include cycle: classpath:install/include/cycle-c.json -> classpath:install/include/cycle-d.json -> classpath:/install/include/cycle-c.json.");
+	}
+
+	/**
+	 * An ignored data set is skipped before its content is read: a broken include in it is not even
+	 * resolved.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Ignored data set: skipped before its includes are resolved")
+	public void testIgnoredDataSetIsNotResolved() throws Exception {
+		final String dataSetName = "data-set-15-ignored-broken.json";
+		final Object originalIgnoreData = ReflectionTestUtils.getField(this.dataInstaller, "ignoreData");
+		final Logger installerLogger = (Logger) LoggerFactory.getLogger(DataInstaller.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		installerLogger.addAppender(appender);
+		try {
+			ReflectionTestUtils.setField(this.dataInstaller, "ignoreData", List.of("data-set-15-ignored-broken\\.json"));
+			this.dataInstaller.install(dataSetName);
+		}
+		finally {
+			installerLogger.detachAppender(appender);
+			ReflectionTestUtils.setField(this.dataInstaller, "ignoreData", originalIgnoreData);
+		}
+		Assertions.assertTrue(appender.list.stream()
+				.anyMatch(event -> event.getFormattedMessage().equals("Ignoring data installation for data set '" + dataSetName + "'.")));
+		Assertions.assertTrue(appender.list.stream().noneMatch(event -> Level.ERROR.equals(event.getLevel())));
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(29, 39)).isEmpty());
 	}
 }
