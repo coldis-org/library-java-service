@@ -1,0 +1,13 @@
+{
+	"serviceOperationUrl": "http://localhost:${property:local.server.port}/test/data-installer",
+	"idProperties": ["property1", "property2"],
+	"searchProperties": ["property1", "property2"],
+	"searchOperationPath": "{property1}/{property2}/by-key",
+	"data": [
+		{
+			"property1": 32,
+			"property2": 42,
+			"property3": "${resource:classpath:install/resource/resource-with-include-markers}"
+		}
+	]
+}

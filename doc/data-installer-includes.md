@@ -35,10 +35,12 @@ Locations are Spring resource locations, like `${resource:...}`. Keep included f
   include cycle (the same resource, however its location is spelled), includes nested more than 32
   levels deep, or a `${json:...}` that is only part of a string. Nothing in that data set is
   installed (part of an object would be worse than none of it). The failure is logged as an error
-  naming the data set and the reason. The other data sets are still installed.
+  naming the data set and the reason (a data set that uses includes and is not valid JSON at all is
+  reported the same way). The other data sets are still installed.
 - A data set whose own text contains neither `$include` nor `${json:` is installed from its exact
   text, as before, even if `${resource:...}` or `${property:...}` insert such text into it. One that
-  does is parsed and written again before installation.
+  does is parsed and written again before installation, and then text those placeholders inserted is
+  read as includes too: keep `${json:` and `"$include"` out of inserted values in such data sets.
 - Includes are resolved before installation, so an object is installed with the content of its
   included resources at that moment. Changing a shared resource changes every object that includes
   it on the next installation.

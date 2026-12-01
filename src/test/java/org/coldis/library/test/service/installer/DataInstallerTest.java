@@ -1,5 +1,8 @@
 package org.coldis.library.test.service.installer;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
@@ -359,7 +362,7 @@ public class DataInstallerTest extends ContainerTestHelper {
 			this.dataInstaller.install(dataSetName);
 			failureText = appender.list.stream()
 					.filter(event -> Level.ERROR.equals(event.getLevel())
-							&& event.getFormattedMessage().equals("Data set '" + dataSetName + "' not installed: its includes could not be resolved."))
+							&& event.getFormattedMessage().equals("Data set '" + dataSetName + "' not installed: its content could not be parsed or its includes resolved."))
 					.map(this::getPrintedText).filter(printedText -> printedText.contains(expectedReason)).findFirst().orElse(null);
 		}
 		finally {
@@ -498,5 +501,87 @@ public class DataInstallerTest extends ContainerTestHelper {
 				.anyMatch(event -> event.getFormattedMessage().equals("Ignoring data installation for data set '" + dataSetName + "'.")));
 		Assertions.assertTrue(appender.list.stream().noneMatch(event -> Level.ERROR.equals(event.getLevel())));
 		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(29, 39)).isEmpty());
+	}
+
+	/**
+	 * Folder of the generated include chain (the data sets point at it through
+	 * "file:${java.io.tmpdir}/...").
+	 */
+	private static final Path INCLUDE_CHAIN_DIRECTORY = Path.of(System.getProperty("java.io.tmpdir"), "coldis-data-installer-include-depth");
+
+	/**
+	 * Length of the generated include chain: chain-1.json includes chain-2.json, and so on, and the last
+	 * one holds the object. Including chain-2.json nests the maximum allowed; chain-1.json, one more.
+	 */
+	private static final int INCLUDE_CHAIN_LENGTH = 33;
+
+	/**
+	 * Writes the include chain (generated, rather than 33 fixture files).
+	 *
+	 * @throws IOException If the chain cannot be written.
+	 */
+	private void writeIncludeChain() throws IOException {
+		Files.createDirectories(DataInstallerTest.INCLUDE_CHAIN_DIRECTORY);
+		for (int level = 1; level <= DataInstallerTest.INCLUDE_CHAIN_LENGTH; level++) {
+			final String content = (level < DataInstallerTest.INCLUDE_CHAIN_LENGTH)
+					? "{ \"$include\": \"file:" + DataInstallerTest.INCLUDE_CHAIN_DIRECTORY.resolve("chain-" + (level + 1) + ".json") + "\" }"
+					: "{ \"property1\": 30, \"property2\": 40, \"property3\": \"deep\" }";
+			Files.writeString(DataInstallerTest.INCLUDE_CHAIN_DIRECTORY.resolve("chain-" + level + ".json"), content);
+		}
+	}
+
+	/**
+	 * Includes nested one level deeper than allowed fail the data set.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: nesting deeper than the limit fails the data set, installing nothing")
+	public void testJsonIncludeDeeperThanLimit() throws Exception {
+		this.writeIncludeChain();
+		this.assertIncludeFailure("data-set-16-include-depth-limit.json", new DataInstallerTestEntityKey(31, 41),
+				"Includes are nested deeper than 32 levels");
+	}
+
+	/**
+	 * Includes nested exactly as deep as allowed are resolved.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: nesting exactly at the limit is resolved")
+	public void testJsonIncludeAtLimit() throws Exception {
+		this.writeIncludeChain();
+		this.dataInstaller.install("data-set-17-include-depth-at-limit.json");
+		final DataInstallerTestEntity expectedEntity = new DataInstallerTestEntity(30, 40, "deep");
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> this.testRepository.findById(new DataInstallerTestEntityKey(30, 40)).orElse(null),
+				data -> Objects.equals(expectedEntity, data), TestHelper.LONG_WAIT, TestHelper.SHORT_WAIT));
+	}
+
+	/**
+	 * A data set without includes of its own is installed from its text even when "${resource:...}"
+	 * inserts include markers into it: they stay literal text.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("JSON includes: markers inserted by other placeholders do not turn includes on")
+	public void testInsertedIncludeMarkersStayLiteral() throws Exception {
+		final String dataSetName = "data-set-18-inserted-include-markers.json";
+		final Logger installerLogger = (Logger) LoggerFactory.getLogger(DataInstaller.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		installerLogger.addAppender(appender);
+		try {
+			this.dataInstaller.install(dataSetName);
+		}
+		finally {
+			installerLogger.detachAppender(appender);
+		}
+		final DataInstallerTestEntity expectedEntity = new DataInstallerTestEntity(32, 42,
+				"literal ${json:classpath:install/include/number-30.json} and $include text");
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> this.testRepository.findById(new DataInstallerTestEntityKey(32, 42)).orElse(null),
+				data -> Objects.equals(expectedEntity, data), TestHelper.LONG_WAIT, TestHelper.SHORT_WAIT));
+		Assertions.assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("'" + dataSetName + "' not installed")));
 	}
 }

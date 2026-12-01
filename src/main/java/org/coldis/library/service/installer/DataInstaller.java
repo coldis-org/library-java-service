@@ -552,7 +552,7 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		// If an include cannot be resolved, the whole data set is left out (installing part of an object
 		// would be worse than installing none of it).
 		catch (final RuntimeException exception) {
-			DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its includes could not be resolved.", exception);
+			DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its content could not be parsed or its includes resolved.", exception);
 		}
 		return resolvedContent;
 	}

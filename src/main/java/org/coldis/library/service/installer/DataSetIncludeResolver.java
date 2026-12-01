@@ -222,7 +222,7 @@ class DataSetIncludeResolver {
 		// An array.
 		else if (node.isArray()) {
 			final ArrayNode resolvedArray = this.objectMapper.createArrayNode();
-			node.valueStream().forEach(item -> resolvedArray.add(this.resolve(item, includeChain)));
+			node.valueStream().forEach(arrayElement -> resolvedArray.add(this.resolve(arrayElement, includeChain)));
 			resolvedNode = resolvedArray;
 		}
 		// A string with a JSON placeholder.
