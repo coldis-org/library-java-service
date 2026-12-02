@@ -1,0 +1,1 @@
+literal ${json:classpath:install/include/number-30.json} and $include text
