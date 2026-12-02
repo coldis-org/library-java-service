@@ -1,5 +1,6 @@
 package org.coldis.library.service.serialization;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -19,10 +20,18 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.server.PathContainer;
+import org.springframework.http.server.RequestPath;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.util.pattern.PathPattern;
+import org.springframework.web.util.pattern.PathPatternParser;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 
 /**
@@ -49,6 +58,12 @@ public class ControllerExceptionHandler {
 	public static final String UNEXPECTED_ERROR_CONTENT = "An unexpected error occurred. Reference: {0}.";
 
 	/**
+	 * Property with the request path patterns whose unexpected and integration
+	 * errors hide their details even when the service exposes them.
+	 */
+	public static final String HIDE_DETAILS_PATHS_PROPERTY = "org.coldis.library.service.exception.hide-details-paths";
+
+	/**
 	 * Message service.
 	 */
 	@Autowired
@@ -61,6 +76,12 @@ public class ControllerExceptionHandler {
 	 */
 	@Value("${org.coldis.library.service.exception.expose-details:true}")
 	private volatile Boolean exposeDetails;
+
+	/**
+	 * Request path patterns whose unexpected and integration errors hide their
+	 * details even when {@link #exposeDetails} is true. Parsed once, when set.
+	 */
+	private volatile List<PathPattern> hideDetailsPathPatterns = List.of();
 
 	/**
 	 * Gets whether unexpected and integration errors return their internal text
@@ -88,12 +109,101 @@ public class ControllerExceptionHandler {
 	}
 
 	/**
-	 * Whether the internal text of exceptions is hidden from clients.
+	 * Gets the request path patterns whose unexpected and integration errors
+	 * hide their details even when the service exposes them.
+	 *
+	 * @return The request path patterns, as configured.
+	 */
+	public List<String> getHideDetailsPaths() {
+		return this.hideDetailsPathPatterns.stream().map(PathPattern::getPatternString).toList();
+	}
+
+	/**
+	 * Parses a request path pattern whose unexpected and integration errors hide
+	 * their details.
+	 *
+	 * @param  hideDetailsPath          Request path pattern.
+	 * @return                          The parsed pattern.
+	 * @throws IllegalArgumentException If the pattern does not start with a slash
+	 *                                      or is not a valid path pattern.
+	 */
+	private static PathPattern parseHideDetailsPath(
+			final String hideDetailsPath) {
+		// A pattern without the leading slash would never match a request path, and
+		// would silently expose details on the paths it was meant to cover.
+		if (!hideDetailsPath.startsWith("/")) {
+			throw new IllegalArgumentException(
+					"Invalid " + ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + " pattern '" + hideDetailsPath + "': it must start with '/'.");
+		}
+		try {
+			return PathPatternParser.defaultInstance.parse(hideDetailsPath);
+		}
+		catch (final RuntimeException exception) {
+			throw new IllegalArgumentException(
+					"Invalid " + ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + " pattern '" + hideDetailsPath + "': " + exception.getMessage(),
+					exception);
+		}
+	}
+
+	/**
+	 * Sets the request path patterns whose unexpected and integration errors hide
+	 * their details even when the service exposes them: a comma-separated list of
+	 * Spring path patterns (such as {@code /integration/**} or
+	 * {@code /webhook/{@literal *}/receive}), each starting with a slash. The
+	 * patterns are parsed here, once: an invalid one fails the bean creation, and
+	 * so the startup.
+	 *
+	 * @param  hideDetailsPaths         Comma-separated request path patterns
+	 *                                      (blank for none).
+	 * @throws IllegalArgumentException If a pattern is invalid.
+	 */
+	@Value("${" + ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + ":}")
+	public void setHideDetailsPaths(
+			final String hideDetailsPaths) {
+		this.hideDetailsPathPatterns = Arrays.stream(StringUtils.split(Objects.toString(hideDetailsPaths, ""), ',')).map(String::trim)
+				.filter(StringUtils::isNotBlank).map(ControllerExceptionHandler::parseHideDetailsPath).toList();
+	}
+
+	/**
+	 * Gets the path of the current request within the application: the request
+	 * URI without the context path (the servlet path included), the path Spring
+	 * MVC matches request mappings against.
+	 *
+	 * @return The path of the current request within the application, or null
+	 *         outside a servlet request.
+	 */
+	private static PathContainer getCurrentRequestPath() {
+		final RequestAttributes requestAttributes = RequestContextHolder.getRequestAttributes();
+		PathContainer requestPath = null;
+		if (requestAttributes instanceof final ServletRequestAttributes servletRequestAttributes) {
+			final HttpServletRequest request = servletRequestAttributes.getRequest();
+			requestPath = RequestPath.parse(request.getRequestURI(), request.getContextPath()).pathWithinApplication();
+		}
+		return requestPath;
+	}
+
+	/**
+	 * Whether the current request path matches one of the patterns whose details
+	 * are hidden.
+	 *
+	 * @return Whether the current request path matches one of the patterns whose
+	 *         details are hidden.
+	 */
+	private Boolean isCurrentRequestPathHidingDetails() {
+		final List<PathPattern> pathPatterns = this.hideDetailsPathPatterns;
+		final PathContainer requestPath = (pathPatterns.isEmpty() ? null : ControllerExceptionHandler.getCurrentRequestPath());
+		return (requestPath != null) && pathPatterns.stream().anyMatch(pathPattern -> pathPattern.matches(requestPath));
+	}
+
+	/**
+	 * Whether the internal text of exceptions is hidden from clients: when the
+	 * service hides details, or when the current request path matches one of
+	 * the patterns whose details are hidden.
 	 *
 	 * @return Whether the internal text of exceptions is hidden from clients.
 	 */
 	private Boolean isDetailsHidden() {
-		return Boolean.FALSE.equals(this.exposeDetails);
+		return Boolean.FALSE.equals(this.exposeDetails) || this.isCurrentRequestPathHidingDetails();
 	}
 
 	/**

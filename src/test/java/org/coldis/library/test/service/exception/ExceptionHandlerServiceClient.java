@@ -525,8 +525,187 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 	/**
 	 * Endpoint for the operation.
 	 */
-	@Value("constraint-violation")
+	@Value("hidden/integration-content")
 	private String endpointPath5;
+
+	/**
+	 * Test service, on a path whose details are hidden.
+
+ @param  code                 Message code.
+ @param  content              Message content.
+ @throws IntegrationException Exception.
+
+	 * @throws BusinessException Any expected errors.
+	 */
+	
+	public void hiddenIntegrationExceptionWithContentService(
+java.lang.String code,
+java.lang.String content
+			) throws BusinessException {
+		// Operation parameters.
+		String endpointPath = endpointPath5;
+		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
+		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
+		final HttpMethod method = HttpMethod.POST;
+		final MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+		Object body = null;
+		final Map<String, Object> uriParameters = new HashMap<>();
+		final MultiValueMap<String, Object> partParameters = new LinkedMultiValueMap<>();
+		final ParameterizedTypeReference<?> returnType =
+				new ParameterizedTypeReference<Void>() {};
+		// Adds the content type headers.
+		GenericRestServiceClient.addContentTypeHeaders(headers,
+MediaType.APPLICATION_JSON_VALUE);
+		// If the parameter is an array.
+		if (code != null && code.getClass().isArray()) {
+			// For each item.
+			java.util.List codes = java.util.Arrays.asList(code);
+			for (Integer parameterItemIndex = 0; parameterItemIndex < codes.size(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("code" + parameterItemIndex, codes.get(parameterItemIndex));
+				pathAndQuery.append("code={code" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is a collection.
+		else if (code != null && java.lang.Iterable.class.isAssignableFrom(code.getClass())) {
+			// For each item.
+			java.util.Iterator codes = ((java.lang.Iterable)(java.lang.Object) code).iterator();
+			for (Integer parameterItemIndex = 0; codes.hasNext(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("code" + parameterItemIndex, codes.next());
+				pathAndQuery.append("code={code" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is not a collection nor an array.
+		else if (code != null) {
+			// Adds the URI parameter to the map.
+			uriParameters.put("code", code);
+			pathAndQuery.append("code={code}&");
+		}
+		// If the parameter is an array.
+		if (content != null && content.getClass().isArray()) {
+			// For each item.
+			java.util.List contents = java.util.Arrays.asList(content);
+			for (Integer parameterItemIndex = 0; parameterItemIndex < contents.size(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("content" + parameterItemIndex, contents.get(parameterItemIndex));
+				pathAndQuery.append("content={content" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is a collection.
+		else if (content != null && java.lang.Iterable.class.isAssignableFrom(content.getClass())) {
+			// For each item.
+			java.util.Iterator contents = ((java.lang.Iterable)(java.lang.Object) content).iterator();
+			for (Integer parameterItemIndex = 0; contents.hasNext(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("content" + parameterItemIndex, contents.next());
+				pathAndQuery.append("content={content" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is not a collection nor an array.
+		else if (content != null) {
+			// Adds the URI parameter to the map.
+			uriParameters.put("content", content);
+			pathAndQuery.append("content={content}&");
+		}
+		// Executes the operation (failing over the endpoints) and returns the response.
+this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString(), method, headers,
+				partParameters.isEmpty() ? body : partParameters,
+				uriParameters, returnType, null,
+				(this.readTimeoutSeconds == null ? null : java.time.Duration.ofSeconds(this.readTimeoutSeconds)), "ExceptionHandlerServiceClient");
+				
+	}
+	
+
+	/**
+	 * Endpoint for the operation.
+	 */
+	@Value("hidden/class-cast")
+	private String endpointPath6;
+
+	/**
+	 * Test service, on a path whose details are hidden.
+
+ @return Never returns.
+
+	 * @throws BusinessException Any expected errors.
+	 */
+	
+	public java.lang.String hiddenClassCastExceptionService(
+
+			) throws BusinessException {
+		// Operation parameters.
+		String endpointPath = endpointPath6;
+		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
+		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
+		final HttpMethod method = HttpMethod.POST;
+		final MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+		Object body = null;
+		final Map<String, Object> uriParameters = new HashMap<>();
+		final MultiValueMap<String, Object> partParameters = new LinkedMultiValueMap<>();
+		final ParameterizedTypeReference<java.lang.String> returnType =
+				new ParameterizedTypeReference<java.lang.String>() {};
+		// Adds the content type headers.
+		GenericRestServiceClient.addContentTypeHeaders(headers,
+MediaType.APPLICATION_JSON_VALUE);
+		// Executes the operation (failing over the endpoints) and returns the response.
+return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString(), method, headers,
+				partParameters.isEmpty() ? body : partParameters,
+				uriParameters, returnType, null,
+				(this.readTimeoutSeconds == null ? null : java.time.Duration.ofSeconds(this.readTimeoutSeconds)), "ExceptionHandlerServiceClient").getBody();
+				
+	}
+	
+
+	/**
+	 * Endpoint for the operation.
+	 */
+	@Value("{partner}/hidden-receive")
+	private String endpointPath7;
+
+	/**
+	 * Test service, on paths whose details are hidden by a single-segment
+ wildcard pattern.
+
+ @param  partner Partner.
+ @return         Never returns.
+
+	 * @throws BusinessException Any expected errors.
+	 */
+	
+	public java.lang.String hiddenReceiveClassCastExceptionService(
+java.lang.String partner
+			) throws BusinessException {
+		// Operation parameters.
+		String endpointPath = endpointPath7;
+		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
+		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
+		final HttpMethod method = HttpMethod.POST;
+		final MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+		Object body = null;
+		final Map<String, Object> uriParameters = new HashMap<>();
+		final MultiValueMap<String, Object> partParameters = new LinkedMultiValueMap<>();
+		final ParameterizedTypeReference<java.lang.String> returnType =
+				new ParameterizedTypeReference<java.lang.String>() {};
+		// Adds the content type headers.
+		GenericRestServiceClient.addContentTypeHeaders(headers,
+MediaType.APPLICATION_JSON_VALUE);
+		// Adds the path parameter to the map.
+		pathAndQuery = new StringBuilder(pathAndQuery.toString().replace("{partner}", Objects.toString(partner)));
+		// Executes the operation (failing over the endpoints) and returns the response.
+return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString(), method, headers,
+				partParameters.isEmpty() ? body : partParameters,
+				uriParameters, returnType, null,
+				(this.readTimeoutSeconds == null ? null : java.time.Duration.ofSeconds(this.readTimeoutSeconds)), "ExceptionHandlerServiceClient").getBody();
+				
+	}
+	
+
+	/**
+	 * Endpoint for the operation.
+	 */
+	@Value("constraint-violation")
+	private String endpointPath8;
 
 	/**
 	 * Test service.
@@ -540,7 +719,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 org.coldis.library.test.service.exception.ExceptionTestClass object
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath5;
+		String endpointPath = endpointPath8;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;

@@ -24,7 +24,7 @@ All under `src/main/java/org/coldis/library/`.
 | `service/aspectj`, `transaction` | Aspects and transaction helpers |
 | `service/cache`, `security`, `health`, `controller`, `http`, `localization`, `properties`, `resources`, `serialization`, `helper` | Cross-cutting service infrastructure |
 | `service/installer` | `DataInstaller`: installs `install/data/*.json` data sets through the services' REST operations on startup or on request; data sets can include JSON from other resources (`${json:...}`, `"$include"`), see [`doc/data-installer-includes.md`](doc/data-installer-includes.md) |
-| `service/serialization` (`ControllerExceptionHandler`) | Exceptions to `SimpleMessage[]` responses; `org.coldis.library.service.exception.expose-details=false` (default `true`) hides unexpected and integration error text behind a logged reference, see [`doc/controller-exception-handler.md`](doc/controller-exception-handler.md) |
+| `service/serialization` (`ControllerExceptionHandler`) | Exceptions to `SimpleMessage[]` responses; `org.coldis.library.service.exception.expose-details=false` (default `true`) hides unexpected and integration error text behind a logged reference; `...exception.hide-details-paths` (comma-separated path patterns, default none, an invalid one fails the startup) does the same on matching request paths only, see [`doc/controller-exception-handler.md`](doc/controller-exception-handler.md) |
 | `src/main/java/org/springframework/boot/autoconfigure/jms` (outside the coldis root) | Override of Spring Boot's JMS auto-configuration |
 
 Depends on: `core`, `dto`, `service-client`, `serialization` (optional), `persistence` (optional), `test` (test). Used by the services built on these libraries; no other coldis library depends on it.

@@ -38,6 +38,27 @@ return text from upstream services or providers, none of which is meant for thos
 The generic content is the message service's `error.unexpected` message, with the reference as its
 `{0}` argument. Without one, it is `An unexpected error occurred. Reference: <reference>.`
 
+### Hiding details on some paths only
+
+`org.coldis.library.service.exception.hide-details-paths` (default empty) hides details on some
+request paths only, for services that keep `expose-details=true` for their internal callers but
+expose a few paths to outside clients (partner webhooks, short links). It is a comma-separated list
+of Spring `PathPattern` patterns, such as `/integration/**` or `/webhook/*/receive`. When the
+request path matches any of them, unexpected and integration errors behave exactly as with
+`expose-details=false`. With `expose-details=false`, details stay hidden on every path.
+
+- The request path is the request URI without the context path (the servlet path included), the
+  path Spring MVC matches request mappings against: patterns are written like the controllers'
+  mappings, from the first slash after the context path.
+- Matching follows `PathPattern`: case-sensitive, `*` matches one path segment, `**` any number of
+  trailing segments, `{name}` one segment.
+- Each pattern must start with `/`, or the startup fails: a pattern without it would never match.
+  A pattern that does not parse fails the startup too.
+- The patterns are parsed once, when the handler is created. Matching costs nothing on requests
+  that don't fail, and nothing on any request when the list is empty.
+- Only errors that reach this handler are covered (see the last section): errors raised in servlet
+  filters on those paths are not.
+
 `ControllerExceptionHandler.setExposeDetails` changes the setting at runtime, for every request at
 once. It exists for tests: configure services through the property.
 

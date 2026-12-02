@@ -9,6 +9,7 @@ import org.coldis.library.helper.ExtendedValidator;
 import org.coldis.library.model.SimpleMessage;
 import org.coldis.library.service.client.generator.ServiceClient;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -102,6 +103,55 @@ public class ExceptionHandlerService {
 	public String classCastExceptionService() {
 		final Object value = new LinkedHashMap<>(Map.of("key", "value"));
 		return (String) value;
+	}
+
+	/**
+	 * Test service, on a path whose details are hidden.
+	 *
+	 * @param  code                 Message code.
+	 * @param  content              Message content.
+	 * @throws IntegrationException Exception.
+	 */
+	@RequestMapping(
+			path = "hidden/integration-content",
+			method = RequestMethod.POST
+	)
+	public void hiddenIntegrationExceptionWithContentService(
+			@RequestParam
+			final String code,
+			@RequestParam
+			final String content) throws IntegrationException {
+		this.integrationExceptionWithContentService(code, content);
+	}
+
+	/**
+	 * Test service, on a path whose details are hidden.
+	 *
+	 * @return Never returns.
+	 */
+	@RequestMapping(
+			path = "hidden/class-cast",
+			method = RequestMethod.POST
+	)
+	public String hiddenClassCastExceptionService() {
+		return this.classCastExceptionService();
+	}
+
+	/**
+	 * Test service, on paths whose details are hidden by a single-segment
+	 * wildcard pattern.
+	 *
+	 * @param  partner Partner.
+	 * @return         Never returns.
+	 */
+	@RequestMapping(
+			path = "{partner}/hidden-receive",
+			method = RequestMethod.POST
+	)
+	public String hiddenReceiveClassCastExceptionService(
+			@PathVariable
+			final String partner) {
+		return this.classCastExceptionService();
 	}
 
 	/**
