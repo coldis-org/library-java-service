@@ -35,6 +35,7 @@ import org.springframework.context.support.StaticMessageSource;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.util.ServletRequestPathUtils;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -385,12 +386,12 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * Tests that an invalid path pattern fails the startup, while valid ones are
-	 * parsed as configured.
+	 * Tests that valid path patterns are kept as configured (blank entries
+	 * ignored), and that an unparseable or relative pattern fails the startup.
 	 */
 	@Test
-	@DisplayName("An invalid path pattern fails the startup")
-	public void testInvalidHideDetailsPathFailsStartup() {
+	@DisplayName("Valid path patterns are kept, blank entries are ignored, and an invalid pattern fails the startup")
+	public void testHideDetailsPathsValidatedAtStartup() {
 		final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner().withUserConfiguration(ControllerExceptionHandler.class,
 				LocalizedMessageServiceComponent.class);
 		// Valid patterns start the context, and blank entries are ignored.
@@ -463,10 +464,28 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 					// A matching path under a context path hides the details.
 					final MockHttpServletRequest matchingRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive");
 					matchingRequest.setContextPath("/app");
-					ExceptionHandlerTest.getReference(ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, matchingRequest));
+					final String matchingContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, matchingRequest);
+					Assertions.assertFalse(matchingContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(matchingContent));
+					// The same, from the path Spring MVC parsed for routing.
+					final MockHttpServletRequest parsedPathRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive");
+					parsedPathRequest.setContextPath("/app");
+					ServletRequestPathUtils.parseAndCache(parsedPathRequest);
+					final String parsedPathContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, parsedPathRequest);
+					Assertions.assertFalse(parsedPathContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(parsedPathContent));
+					// A trailing slash is covered by the trailing wildcard.
 					final MockHttpServletRequest trailingSlashRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive/");
 					trailingSlashRequest.setContextPath("/app");
-					ExceptionHandlerTest.getReference(ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, trailingSlashRequest));
+					final String trailingSlashContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, trailingSlashRequest);
+					Assertions.assertFalse(trailingSlashContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(trailingSlashContent));
+					// A routing-parsed path under a context path that matches no pattern
+					// exposes the details.
+					final MockHttpServletRequest parsedOtherRequest = new MockHttpServletRequest("POST", "/webhook/other/receive");
+					parsedOtherRequest.setContextPath("/webhook");
+					ServletRequestPathUtils.parseAndCache(parsedOtherRequest);
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, parsedOtherRequest));
 					// The context path is not part of the matched path.
 					final MockHttpServletRequest contextPathRequest = new MockHttpServletRequest("POST", "/webhook/other/receive");
 					contextPathRequest.setContextPath("/webhook");
