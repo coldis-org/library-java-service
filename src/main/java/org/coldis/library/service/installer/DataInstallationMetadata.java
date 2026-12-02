@@ -65,6 +65,19 @@ public class DataInstallationMetadata {
 	private List<Map<String, Object>> data;
 
 	/**
+	 * Property holding each object's version (a number). When set, an existing object is updated only when the
+	 * data set's version is newer than the existing one; with the same version it is kept as is, and with an
+	 * older one it is kept and reported as outdated. An object of the data set without a version fails.
+	 */
+	private String versionProperty;
+
+	/**
+	 * What to do about other instances installing the same data set (<code>null</code> for the
+	 * <code>org.coldis.configuration.data-installer-lock</code> default).
+	 */
+	private DataInstallerLockBehavior lockBehavior;
+
+	/**
 	 * Gets the asynchronously.
 	 *
 	 * @return The asynchronously.
@@ -258,6 +271,44 @@ public class DataInstallationMetadata {
 	}
 
 	/**
+	 * Gets the version property.
+	 *
+	 * @return The version property.
+	 */
+	public String getVersionProperty() {
+		return this.versionProperty;
+	}
+
+	/**
+	 * Sets the version property.
+	 *
+	 * @param versionProperty New version property.
+	 */
+	public void setVersionProperty(
+			final String versionProperty) {
+		this.versionProperty = versionProperty;
+	}
+
+	/**
+	 * Gets the lock behavior.
+	 *
+	 * @return The lock behavior (<code>null</code> for the default).
+	 */
+	public DataInstallerLockBehavior getLockBehavior() {
+		return this.lockBehavior;
+	}
+
+	/**
+	 * Sets the lock behavior.
+	 *
+	 * @param lockBehavior New lock behavior.
+	 */
+	public void setLockBehavior(
+			final DataInstallerLockBehavior lockBehavior) {
+		this.lockBehavior = lockBehavior;
+	}
+
+	/**
 	 * @see java.lang.Object#hashCode()
 	 */
 	@Override
@@ -266,8 +317,8 @@ public class DataInstallationMetadata {
 		int result = 1;
 		result = (prime * result) + Arrays.hashCode(this.idProperties);
 		result = (prime * result) + Arrays.hashCode(this.searchProperties);
-		result = (prime * result) + Objects.hash(this.asynchronously, this.createOnly, this.data, this.idPropertiesStrategy, this.searchOperationPath,
-				this.searchPropertiesStrategy, this.serviceClientBean, this.serviceOperationUrl);
+		result = (prime * result) + Objects.hash(this.asynchronously, this.createOnly, this.data, this.idPropertiesStrategy, this.lockBehavior, this.searchOperationPath,
+				this.searchPropertiesStrategy, this.serviceClientBean, this.serviceOperationUrl, this.versionProperty);
 		return result;
 	}
 
@@ -288,7 +339,8 @@ public class DataInstallationMetadata {
 				&& Objects.equals(this.data, other.data) && Arrays.equals(this.idProperties, other.idProperties)
 				&& (this.idPropertiesStrategy == other.idPropertiesStrategy) && Objects.equals(this.searchOperationPath, other.searchOperationPath)
 				&& Arrays.equals(this.searchProperties, other.searchProperties) && (this.searchPropertiesStrategy == other.searchPropertiesStrategy)
-				&& Objects.equals(this.serviceClientBean, other.serviceClientBean) && Objects.equals(this.serviceOperationUrl, other.serviceOperationUrl);
+				&& Objects.equals(this.serviceClientBean, other.serviceClientBean) && Objects.equals(this.serviceOperationUrl, other.serviceOperationUrl)
+				&& (this.lockBehavior == other.lockBehavior) && Objects.equals(this.versionProperty, other.versionProperty);
 	}
 
 }
