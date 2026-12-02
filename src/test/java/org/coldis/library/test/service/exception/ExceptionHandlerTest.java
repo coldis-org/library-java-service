@@ -9,8 +9,10 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.apache.commons.lang3.exception.ExceptionUtils;
 import org.coldis.library.exception.BusinessException;
 import org.coldis.library.exception.IntegrationException;
+import org.coldis.library.service.localization.LocalizedMessageServiceComponent;
 import org.coldis.library.service.serialization.ControllerExceptionHandler;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
@@ -25,7 +27,15 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.MessageSource;
+import org.springframework.context.support.AbstractApplicationContext;
+import org.springframework.context.support.StaticMessageSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.util.ServletRequestPathUtils;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -279,6 +289,12 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 			Assertions.assertFalse(integrationException.getMessage().contains("internal detail"));
 			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(integrationException.getMessage()), "internal detail");
 
+			// Paths whose details are hidden keep hiding them.
+			final IntegrationException hiddenPathClassCastException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.hiddenClassCastExceptionService());
+			Assertions.assertFalse(hiddenPathClassCastException.getMessage().contains("LinkedHashMap"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(hiddenPathClassCastException.getMessage()), "LinkedHashMap");
+
 			// A generic message relayed from an upstream service gets a reference of
 			// this service.
 			final String upstreamReference = "00000000-0000-0000-0000-000000000000";
@@ -312,6 +328,175 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 			this.controllerExceptionHandler.setExposeDetails(previousExposeDetails);
 			handlerLogger.detachAppender(appender);
 		}
+	}
+
+	/**
+	 * Tests that, with details exposed by the service, unexpected and integration
+	 * errors on the configured paths (one with a single-segment wildcard) return
+	 * a generic message with a logged reference, while other paths still return
+	 * their internal text.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("With details exposed, errors on the configured paths return a generic message with a logged reference")
+	public void testDetailsHiddenOnConfiguredPaths() throws Exception {
+		Assertions.assertTrue(this.controllerExceptionHandler.getExposeDetails());
+		Assertions.assertEquals(List.of("/exception/hidden/**", "/exception/*/hidden-receive"), this.controllerExceptionHandler.getHideDetailsPaths());
+		final Logger handlerLogger = (Logger) LoggerFactory.getLogger(ControllerExceptionHandler.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		handlerLogger.addAppender(appender);
+		try {
+			// An unexpected error on a matching path returns the generic message, and
+			// the exception is logged with its reference.
+			final IntegrationException hiddenClassCastException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.hiddenClassCastExceptionService());
+			Assertions.assertEquals(500, hiddenClassCastException.getStatusCode());
+			Assertions.assertEquals("error.unexpected", hiddenClassCastException.getInternalMessage().getCode());
+			Assertions.assertFalse(hiddenClassCastException.getMessage().contains("LinkedHashMap"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(hiddenClassCastException.getMessage()), "LinkedHashMap");
+
+			// An integration error on a matching path returns the generic message.
+			final IntegrationException hiddenIntegrationException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.hiddenIntegrationExceptionWithContentService("provider.failure",
+							"Provider said: internal detail"));
+			Assertions.assertEquals("error.unexpected", hiddenIntegrationException.getInternalMessage().getCode());
+			Assertions.assertFalse(hiddenIntegrationException.getMessage().contains("internal detail"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(hiddenIntegrationException.getMessage()), "internal detail");
+
+			// A path matching the single-segment wildcard returns the generic message.
+			final IntegrationException wildcardClassCastException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.hiddenReceiveClassCastExceptionService("partner-a"));
+			Assertions.assertEquals("error.unexpected", wildcardClassCastException.getInternalMessage().getCode());
+			Assertions.assertFalse(wildcardClassCastException.getMessage().contains("LinkedHashMap"));
+			ExceptionHandlerTest.assertLogged(appender, ExceptionHandlerTest.getReference(wildcardClassCastException.getMessage()), "LinkedHashMap");
+
+			// Paths that match no pattern still return the internal text.
+			final IntegrationException exposedClassCastException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.classCastExceptionService());
+			Assertions.assertTrue(exposedClassCastException.getMessage().contains("LinkedHashMap"));
+			final IntegrationException exposedIntegrationException = Assertions.assertThrows(IntegrationException.class,
+					() -> this.exceptionHandlerServiceClient.integrationExceptionWithContentService("provider.failure", "Provider said: internal detail"));
+			Assertions.assertEquals("Provider said: internal detail", exposedIntegrationException.getMessage());
+		}
+		finally {
+			handlerLogger.detachAppender(appender);
+		}
+	}
+
+	/**
+	 * Tests that valid path patterns are kept as configured (blank entries
+	 * ignored), and that an unparseable or relative pattern fails the startup.
+	 */
+	@Test
+	@DisplayName("Valid path patterns are kept, blank entries are ignored, and an invalid pattern fails the startup")
+	public void testHideDetailsPathsValidatedAtStartup() {
+		final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner().withUserConfiguration(ControllerExceptionHandler.class,
+				LocalizedMessageServiceComponent.class);
+		// Valid patterns start the context, and blank entries are ignored.
+		contextRunner.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/integration/**, , /webhook/*/receive,").run(context -> {
+			Assertions.assertNull(context.getStartupFailure());
+			Assertions.assertEquals(List.of("/integration/**", "/webhook/*/receive"), context.getBean(ControllerExceptionHandler.class).getHideDetailsPaths());
+		});
+		// A pattern that does not parse fails the startup.
+		contextRunner.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/integration/**, /webhook/{partner/receive")
+				.run(context -> {
+					final Throwable startupFailureCause = ExceptionUtils.getThrowableList(context.getStartupFailure()).stream()
+							.filter(IllegalArgumentException.class::isInstance).findFirst().orElse(null);
+					Assertions.assertNotNull(startupFailureCause, () -> "Unexpected startup failure: " + context.getStartupFailure());
+					Assertions.assertTrue(startupFailureCause.getMessage().contains("/webhook/{partner/receive"), startupFailureCause::getMessage);
+				});
+		// A pattern without the leading slash, which would never match, fails the
+		// startup.
+		contextRunner.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=integration/**").run(context -> {
+			final Throwable startupFailureCause = ExceptionUtils.getRootCause(context.getStartupFailure());
+			Assertions.assertInstanceOf(IllegalArgumentException.class, startupFailureCause);
+			Assertions.assertTrue(startupFailureCause.getMessage().contains("integration/**"), startupFailureCause::getMessage);
+		});
+	}
+
+	/**
+	 * Creates a message source that answers the code itself for codes it has no
+	 * message for, as the services' message sources do.
+	 *
+	 * @return The message source.
+	 */
+	private static MessageSource createCodeAsDefaultMessageSource() {
+		final StaticMessageSource messageSource = new StaticMessageSource();
+		messageSource.setUseCodeAsDefaultMessage(true);
+		return messageSource;
+	}
+
+	/**
+	 * Gets the content of the message the handler returns for an unexpected
+	 * error raised while a request is bound to the thread.
+	 *
+	 * @param  controllerExceptionHandler Exception handler.
+	 * @param  request                    Request bound to the thread, or null for
+	 *                                        none.
+	 * @return                            The content of the returned message.
+	 */
+	private static String getUnexpectedErrorContentFor(
+			final ControllerExceptionHandler controllerExceptionHandler,
+			final MockHttpServletRequest request) {
+		RequestContextHolder.setRequestAttributes(request == null ? null : new ServletRequestAttributes(request));
+		try {
+			return controllerExceptionHandler.processOtherException(new IllegalStateException("internal detail")).getBody()[0].getContent();
+		}
+		finally {
+			RequestContextHolder.resetRequestAttributes();
+		}
+	}
+
+	/**
+	 * Tests that the request path is matched without the context path, and that
+	 * outside a request only the service-wide setting applies. The shared server
+	 * has no context path, so these requests are bound to the thread.
+	 */
+	@Test
+	@DisplayName("Path patterns match the request path without the context path")
+	public void testHideDetailsPathsMatchWithoutContextPath() {
+		new WebApplicationContextRunner().withUserConfiguration(ControllerExceptionHandler.class, LocalizedMessageServiceComponent.class)
+				.withBean(AbstractApplicationContext.MESSAGE_SOURCE_BEAN_NAME, MessageSource.class, ExceptionHandlerTest::createCodeAsDefaultMessageSource)
+				.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/webhook/**").run(context -> {
+					final ControllerExceptionHandler contextExceptionHandler = context.getBean(ControllerExceptionHandler.class);
+					// A matching path under a context path hides the details.
+					final MockHttpServletRequest matchingRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive");
+					matchingRequest.setContextPath("/app");
+					final String matchingContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, matchingRequest);
+					Assertions.assertFalse(matchingContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(matchingContent));
+					// The same, from the path Spring MVC parsed for routing.
+					final MockHttpServletRequest parsedPathRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive");
+					parsedPathRequest.setContextPath("/app");
+					ServletRequestPathUtils.parseAndCache(parsedPathRequest);
+					final String parsedPathContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, parsedPathRequest);
+					Assertions.assertFalse(parsedPathContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(parsedPathContent));
+					// A trailing slash is covered by the trailing wildcard.
+					final MockHttpServletRequest trailingSlashRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive/");
+					trailingSlashRequest.setContextPath("/app");
+					final String trailingSlashContent = ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, trailingSlashRequest);
+					Assertions.assertFalse(trailingSlashContent.contains("internal detail"));
+					Assertions.assertNotNull(ExceptionHandlerTest.getReference(trailingSlashContent));
+					// A routing-parsed path under a context path that matches no pattern
+					// exposes the details.
+					final MockHttpServletRequest parsedOtherRequest = new MockHttpServletRequest("POST", "/webhook/other/receive");
+					parsedOtherRequest.setContextPath("/webhook");
+					ServletRequestPathUtils.parseAndCache(parsedOtherRequest);
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, parsedOtherRequest));
+					// The context path is not part of the matched path.
+					final MockHttpServletRequest contextPathRequest = new MockHttpServletRequest("POST", "/webhook/other/receive");
+					contextPathRequest.setContextPath("/webhook");
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, contextPathRequest));
+					// A path that matches no pattern exposes the details.
+					final MockHttpServletRequest otherRequest = new MockHttpServletRequest("POST", "/app/other/receive");
+					otherRequest.setContextPath("/app");
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, otherRequest));
+					// Outside a request, the details are exposed.
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, null));
+				});
 	}
 
 }
