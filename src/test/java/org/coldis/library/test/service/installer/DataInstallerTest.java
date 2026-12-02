@@ -17,6 +17,7 @@ import org.coldis.library.persistence.LockBehavior;
 import org.coldis.library.persistence.lock.LockServiceComponent;
 import org.coldis.library.service.installer.DataInstaller;
 import org.coldis.library.service.installer.DataInstallerLock;
+import org.coldis.library.service.installer.DataInstallerLockBehavior;
 import org.coldis.library.service.installer.DataInstallerObjectOutcome;
 import org.coldis.library.service.installer.DataInstallerObjectResult;
 import org.coldis.library.service.installer.DataSetInstallationEvent;
@@ -1119,6 +1120,8 @@ public class DataInstallerTest extends ContainerTestHelper {
 				final List<DataSetInstallationEvent> events = this.eventListener.getEvents(dataSetName);
 				Assertions.assertEquals(1, events.size());
 				Assertions.assertEquals(DataSetInstallationStatus.FAILED, events.get(0).status());
+				// Failed because the pool rejected the background wait (not, say, the lock).
+				Assertions.assertTrue(events.get(0).message().contains("rejected"), events.get(0).message());
 			});
 		}
 		finally {
@@ -1151,6 +1154,55 @@ public class DataInstallerTest extends ContainerTestHelper {
 	public void testLockAutoConfigured() {
 		Assertions.assertTrue(this.dataInstallerLock instanceof DataInstallerTestLock);
 		Assertions.assertTrue(((DataInstallerTestLock) this.dataInstallerLock).getDelegate() instanceof PersistenceDataInstallerLock);
+	}
+
+	/**
+	 * Versions are compared as decimal numbers, not dotted versions: 1.10 is newer than 1.09, equal to 1.1, and
+	 * older than 1.9.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Versions: fractional versions compare as decimals, not dotted versions")
+	public void testFractionalVersions() throws Exception {
+		final String dataSetName = "data-set-29-versions-fractional.json";
+		final DataInstallerTestEntityKey key = new DataInstallerTestEntityKey(51, 61);
+		this.saveEntity(new DataInstallerTestEntity(51, 61, "1.09"));
+		Assertions.assertEquals(DataInstallerObjectOutcome.UPDATED, this.installAndGetEvent(dataSetName).objectResults().get(0).outcome());
+		Assertions.assertEquals("1.10", this.testRepository.findById(key).orElseThrow().getProperty3());
+
+		this.changeProperty3(key, "1.1");
+		Assertions.assertEquals(DataInstallerObjectOutcome.UNCHANGED, this.installAndGetEvent(dataSetName).objectResults().get(0).outcome());
+
+		this.changeProperty3(key, "1.9");
+		Assertions.assertEquals(DataInstallerObjectOutcome.OUTDATED, this.installAndGetEvent(dataSetName).objectResults().get(0).outcome());
+		Assertions.assertEquals("1.9", this.testRepository.findById(key).orElseThrow().getProperty3());
+	}
+
+	/**
+	 * A data set without its own lock behavior follows the application-wide default
+	 * (org.coldis.configuration.data-installer-lock): with NONE, it is installed on the calling thread while its lock
+	 * is held elsewhere.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Lock: the application-wide default (NONE) applies to data sets without their own behavior")
+	public void testDefaultLockSettingFollowed() throws Exception {
+		final String dataSetName = "data-set-23-default-lock.json";
+		final Object originalDefault = ReflectionTestUtils.getField(this.dataInstaller, "defaultLockBehavior");
+		ReflectionTestUtils.setField(this.dataInstaller, "defaultLockBehavior", DataInstallerLockBehavior.NONE);
+		try {
+			this.holdingLock(this.dataSetLockKey(dataSetName), () -> {
+				this.dataInstaller.install(dataSetName);
+				Assertions.assertEquals(1, this.eventListener.getEvents(dataSetName).size(), "the installation waited for the lock");
+			});
+		}
+		finally {
+			ReflectionTestUtils.setField(this.dataInstaller, "defaultLockBehavior", originalDefault);
+		}
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, this.getOnlyEvent(dataSetName).status());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(46, 56)).isPresent());
 	}
 }
 

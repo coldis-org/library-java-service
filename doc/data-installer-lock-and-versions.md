@@ -63,7 +63,7 @@ then:
 | equal | `UNCHANGED` (kept) |
 | older | `OUTDATED` (kept, reported) |
 
-Versions are compared as numbers (`10` is newer than `9`). A create-only data set keeps existing
+Versions are compared as decimal numbers (`10` is newer than `9`), not as dotted versions: `1.10` equals `1.1` and is older than `1.9`. Use whole numbers (a revision counter) unless decimals are meant. A create-only data set keeps existing
 objects (`UNCHANGED`) without comparing versions. The service the data is installed through should
 enforce the same rule: the installer's check saves the update call, but does not make a stale update
 impossible.
