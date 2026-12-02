@@ -28,6 +28,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 
@@ -166,8 +167,9 @@ public class ControllerExceptionHandler {
 
 	/**
 	 * Gets the path of the current request within the application: the request
-	 * URI without the context path (the servlet path included), the path Spring
-	 * MVC matches request mappings against.
+	 * URI without the context path (the servlet path included). It is the path
+	 * Spring MVC parsed to match the request mappings when there is one, so both
+	 * see the same path; otherwise it is parsed from the request the same way.
 	 *
 	 * @return The path of the current request within the application, or null
 	 *         outside a servlet request.
@@ -177,7 +179,9 @@ public class ControllerExceptionHandler {
 		PathContainer requestPath = null;
 		if (requestAttributes instanceof final ServletRequestAttributes servletRequestAttributes) {
 			final HttpServletRequest request = servletRequestAttributes.getRequest();
-			requestPath = RequestPath.parse(request.getRequestURI(), request.getContextPath()).pathWithinApplication();
+			final RequestPath parsedRequestPath = (ServletRequestPathUtils.hasParsedRequestPath(request) ? ServletRequestPathUtils.getParsedRequestPath(request)
+					: RequestPath.parse(request.getRequestURI(), request.getContextPath()));
+			requestPath = parsedRequestPath.pathWithinApplication();
 		}
 		return requestPath;
 	}

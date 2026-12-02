@@ -50,10 +50,17 @@ request path matches any of them, unexpected and integration errors behave exact
 - The request path is the request URI without the context path (the servlet path included), the
   path Spring MVC matches request mappings against: patterns are written like the controllers'
   mappings, from the first slash after the context path.
+- The handler matches against the path Spring MVC parsed for the request when there is one, so both
+  see the same path (path parameters such as `;x=1` dropped, segments decoded).
 - Matching follows `PathPattern`: case-sensitive, `*` matches one path segment, `**` any number of
-  trailing segments, `{name}` one segment.
+  trailing segments, `{name}` one segment, and no optional trailing slash. A service that makes its
+  own request mappings case-insensitive or trailing-slash tolerant must write patterns that cover
+  those variants (`/webhook/**` covers `/webhook/partner/receive/`).
+- Hiding is opt-in per path: an outside-facing endpoint left off the list exposes details. Prefer
+  prefix patterns that cover a whole family of endpoints (`/webhook/**`) over single endpoints, and
+  prefer `expose-details=false` when most paths face outside clients.
 - Each pattern must start with `/`, or the startup fails: a pattern without it would never match.
-  A pattern that does not parse fails the startup too.
+  A pattern that does not parse fails the startup too. Blank entries are ignored.
 - The patterns are parsed once, when the handler is created. Matching costs nothing on requests
   that don't fail, and nothing on any request when the list is empty.
 - Only errors that reach this handler are covered (see the last section): errors raised in servlet

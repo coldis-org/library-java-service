@@ -29,6 +29,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.context.runner.WebApplicationContextRunner;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.MessageSource;
+import org.springframework.context.support.AbstractApplicationContext;
+import org.springframework.context.support.StaticMessageSource;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -387,8 +393,8 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 	public void testInvalidHideDetailsPathFailsStartup() {
 		final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner().withUserConfiguration(ControllerExceptionHandler.class,
 				LocalizedMessageServiceComponent.class);
-		// Valid patterns start the context.
-		contextRunner.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/integration/**, /webhook/*/receive").run(context -> {
+		// Valid patterns start the context, and blank entries are ignored.
+		contextRunner.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/integration/**, , /webhook/*/receive,").run(context -> {
 			Assertions.assertNull(context.getStartupFailure());
 			Assertions.assertEquals(List.of("/integration/**", "/webhook/*/receive"), context.getBean(ControllerExceptionHandler.class).getHideDetailsPaths());
 		});
@@ -407,6 +413,71 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 			Assertions.assertInstanceOf(IllegalArgumentException.class, startupFailureCause);
 			Assertions.assertTrue(startupFailureCause.getMessage().contains("integration/**"), startupFailureCause::getMessage);
 		});
+	}
+
+	/**
+	 * Creates a message source that answers the code itself for codes it has no
+	 * message for, as the services' message sources do.
+	 *
+	 * @return The message source.
+	 */
+	private static MessageSource createCodeAsDefaultMessageSource() {
+		final StaticMessageSource messageSource = new StaticMessageSource();
+		messageSource.setUseCodeAsDefaultMessage(true);
+		return messageSource;
+	}
+
+	/**
+	 * Gets the content of the message the handler returns for an unexpected
+	 * error raised while a request is bound to the thread.
+	 *
+	 * @param  controllerExceptionHandler Exception handler.
+	 * @param  request                    Request bound to the thread, or null for
+	 *                                        none.
+	 * @return                            The content of the returned message.
+	 */
+	private static String getUnexpectedErrorContentFor(
+			final ControllerExceptionHandler controllerExceptionHandler,
+			final MockHttpServletRequest request) {
+		RequestContextHolder.setRequestAttributes(request == null ? null : new ServletRequestAttributes(request));
+		try {
+			return controllerExceptionHandler.processOtherException(new IllegalStateException("internal detail")).getBody()[0].getContent();
+		}
+		finally {
+			RequestContextHolder.resetRequestAttributes();
+		}
+	}
+
+	/**
+	 * Tests that the request path is matched without the context path, and that
+	 * outside a request only the service-wide setting applies. The shared server
+	 * has no context path, so these requests are bound to the thread.
+	 */
+	@Test
+	@DisplayName("Path patterns match the request path without the context path")
+	public void testHideDetailsPathsMatchWithoutContextPath() {
+		new WebApplicationContextRunner().withUserConfiguration(ControllerExceptionHandler.class, LocalizedMessageServiceComponent.class)
+				.withBean(AbstractApplicationContext.MESSAGE_SOURCE_BEAN_NAME, MessageSource.class, ExceptionHandlerTest::createCodeAsDefaultMessageSource)
+				.withPropertyValues(ControllerExceptionHandler.HIDE_DETAILS_PATHS_PROPERTY + "=/webhook/**").run(context -> {
+					final ControllerExceptionHandler contextExceptionHandler = context.getBean(ControllerExceptionHandler.class);
+					// A matching path under a context path hides the details.
+					final MockHttpServletRequest matchingRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive");
+					matchingRequest.setContextPath("/app");
+					ExceptionHandlerTest.getReference(ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, matchingRequest));
+					final MockHttpServletRequest trailingSlashRequest = new MockHttpServletRequest("POST", "/app/webhook/partner-a/receive/");
+					trailingSlashRequest.setContextPath("/app");
+					ExceptionHandlerTest.getReference(ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, trailingSlashRequest));
+					// The context path is not part of the matched path.
+					final MockHttpServletRequest contextPathRequest = new MockHttpServletRequest("POST", "/webhook/other/receive");
+					contextPathRequest.setContextPath("/webhook");
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, contextPathRequest));
+					// A path that matches no pattern exposes the details.
+					final MockHttpServletRequest otherRequest = new MockHttpServletRequest("POST", "/app/other/receive");
+					otherRequest.setContextPath("/app");
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, otherRequest));
+					// Outside a request, the details are exposed.
+					Assertions.assertEquals("internal detail", ExceptionHandlerTest.getUnexpectedErrorContentFor(contextExceptionHandler, null));
+				});
 	}
 
 }
