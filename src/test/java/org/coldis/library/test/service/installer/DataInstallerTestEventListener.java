@@ -1,6 +1,8 @@
 package org.coldis.library.test.service.installer;
 
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import org.coldis.library.service.installer.DataSetInstallationEvent;
@@ -25,6 +27,11 @@ public class DataInstallerTestEventListener {
 	private final List<DataSetInstallationEvent> events = new CopyOnWriteArrayList<>();
 
 	/**
+	 * When each event was received ({@link System#nanoTime()}).
+	 */
+	private final Map<DataSetInstallationEvent, Long> receivedAt = new ConcurrentHashMap<>();
+
+	/**
 	 * Receives an event.
 	 *
 	 * @param event The event.
@@ -32,6 +39,7 @@ public class DataInstallerTestEventListener {
 	@EventListener
 	public void onInstallation(
 			final DataSetInstallationEvent event) {
+		this.receivedAt.put(event, System.nanoTime());
 		this.events.add(event);
 		if (DataInstallerTestEventListener.failing) {
 			throw new IllegalStateException("Listener failure (test).");
@@ -53,6 +61,18 @@ public class DataInstallerTestEventListener {
 	 */
 	public void clearAll() {
 		this.events.clear();
+		this.receivedAt.clear();
+	}
+
+	/**
+	 * Gets when an event was received.
+	 *
+	 * @param  event The event.
+	 * @return       When it was received ({@link System#nanoTime()}).
+	 */
+	public long getReceivedAt(
+			final DataSetInstallationEvent event) {
+		return this.receivedAt.get(event);
 	}
 
 	/**

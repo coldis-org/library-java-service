@@ -2,11 +2,11 @@ package org.coldis.library.test.service.installer;
 
 import java.time.LocalDateTime;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.apache.commons.lang3.ArrayUtils;
 import org.coldis.library.helper.DateTimeHelper;
@@ -124,6 +124,7 @@ public class DataInstallerTest extends ContainerTestHelper {
 		this.testRepository.deleteAll();
 		this.eventListener.clearAll();
 		DataInstallerTestEventListener.setFailing(false);
+		DataInstallerTestLock.setFailing(false);
 	}
 
 	/**
@@ -591,13 +592,17 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * Gets the only event of a data set since it was last cleared.
+	 * Waits for, and gets, the only event of a data set since it was last cleared (installations waiting for
+	 * another instance end in the background).
 	 *
 	 * @param  dataSetName The data set name.
 	 * @return             The event.
+	 * @throws Exception   If the test fails.
 	 */
 	private DataSetInstallationEvent getOnlyEvent(
-			final String dataSetName) {
+			final String dataSetName) throws Exception {
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> this.eventListener.getEvents(dataSetName), events -> !events.isEmpty(), TestHelper.LONG_WAIT,
+				TestHelper.SHORT_WAIT), dataSetName);
 		final List<DataSetInstallationEvent> events = this.eventListener.getEvents(dataSetName);
 		Assertions.assertEquals(1, events.size(), events.toString());
 		return events.get(0);
@@ -608,9 +613,10 @@ public class DataInstallerTest extends ContainerTestHelper {
 	 *
 	 * @param  dataSetName The data set name.
 	 * @return             The installation event.
+	 * @throws Exception   If the test fails.
 	 */
 	private DataSetInstallationEvent installAndGetEvent(
-			final String dataSetName) {
+			final String dataSetName) throws Exception {
 		this.eventListener.clear(dataSetName);
 		this.dataInstaller.install(dataSetName);
 		return this.getOnlyEvent(dataSetName);
@@ -695,19 +701,34 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * Runs an install while another thread holds a lock key for a while, and gets how long the install took.
+	 * When things happened while installing a data set whose lock another instance held.
+	 *
+	 * @param event             The installation event.
+	 * @param installReturnedAt When the install call returned.
+	 * @param releasingAt       When the other instance was about to release the lock (it held it until after this).
+	 * @param eventReceivedAt   When the event was received.
+	 */
+	private record HeldInstallation(
+			DataSetInstallationEvent event,
+			long installReturnedAt,
+			long releasingAt,
+			long eventReceivedAt) {}
+
+	/**
+	 * Installs a data set while another thread holds a lock key for a while.
 	 *
 	 * @param  lockKey     The lock key held by the other thread.
 	 * @param  holdMillis  How long the other thread holds it.
 	 * @param  dataSetName The data set to install meanwhile.
-	 * @return             The installation event and how long the install took, in milliseconds.
+	 * @return             When things happened.
 	 * @throws Exception   If the test fails.
 	 */
-	private Map.Entry<DataSetInstallationEvent, Long> installWhileHeldElsewhere(
+	private HeldInstallation installWhileHeldElsewhere(
 			final String lockKey,
 			final long holdMillis,
 			final String dataSetName) throws Exception {
 		final CountDownLatch lockHeld = new CountDownLatch(1);
+		final AtomicLong releasingAt = new AtomicLong();
 		final CompletableFuture<Void> otherInstance = CompletableFuture.runAsync(() -> {
 			try {
 				this.holdingLock(lockKey, () -> {
@@ -718,6 +739,7 @@ public class DataInstallerTest extends ContainerTestHelper {
 					catch (final InterruptedException exception) {
 						Thread.currentThread().interrupt();
 					}
+					releasingAt.set(System.nanoTime());
 				});
 			}
 			catch (final Exception exception) {
@@ -725,11 +747,25 @@ public class DataInstallerTest extends ContainerTestHelper {
 			}
 		});
 		Assertions.assertTrue(lockHeld.await(30, TimeUnit.SECONDS));
-		final long start = System.nanoTime();
-		final DataSetInstallationEvent event = this.installAndGetEvent(dataSetName);
-		final long tookMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+		this.eventListener.clear(dataSetName);
+		this.dataInstaller.install(dataSetName);
+		final long installReturnedAt = System.nanoTime();
+		final DataSetInstallationEvent event = this.getOnlyEvent(dataSetName);
 		otherInstance.get(30, TimeUnit.SECONDS);
-		return Map.entry(event, tookMillis);
+		return new HeldInstallation(event, installReturnedAt, releasingAt.get(), this.eventListener.getReceivedAt(event));
+	}
+
+	/**
+	 * Asserts that an install did not wait for the other instance on its own thread, and that the data set was
+	 * installed (in the background) only after the other instance released the lock.
+	 *
+	 * @param installation When things happened.
+	 */
+	private void assertWaitedInBackground(
+			final HeldInstallation installation) {
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, installation.event().status());
+		Assertions.assertTrue(installation.installReturnedAt() < installation.releasingAt(), "the install call waited for the other instance");
+		Assertions.assertTrue(installation.eventReceivedAt() > installation.releasingAt(), "installed before the other instance released the lock");
 	}
 
 	/**
@@ -753,7 +789,8 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * A data set set to wait for its lock is installed once the other instance releases it.
+	 * A data set set to wait for its lock is installed once the other instance releases it: the install call returns
+	 * at once, and the wait happens in the background.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -761,11 +798,7 @@ public class DataInstallerTest extends ContainerTestHelper {
 	@DisplayName("Lock: a data set set to wait is installed after the other instance releases the lock")
 	public void testLockWait() throws Exception {
 		final String dataSetName = "data-set-22-lock-wait.json";
-		final long holdMillis = 2000;
-		final Map.Entry<DataSetInstallationEvent, Long> installation = this.installWhileHeldElsewhere(this.dataSetLockKey(dataSetName), holdMillis,
-				dataSetName);
-		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, installation.getKey().status());
-		Assertions.assertTrue(installation.getValue() >= (holdMillis / 2), "waited " + installation.getValue() + " ms");
+		this.assertWaitedInBackground(this.installWhileHeldElsewhere(this.dataSetLockKey(dataSetName), 2000, dataSetName));
 		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(43, 53)).isPresent());
 	}
 
@@ -843,7 +876,8 @@ public class DataInstallerTest extends ContainerTestHelper {
 	}
 
 	/**
-	 * The default lock waits while another instance installs other content of the data set, then installs it.
+	 * The default lock waits (in the background) while another instance installs other content of the data set,
+	 * then installs it.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -851,11 +885,7 @@ public class DataInstallerTest extends ContainerTestHelper {
 	@DisplayName("Lock (default): waits while another instance installs other content of the data set")
 	public void testDefaultLockWaitsForOtherContent() throws Exception {
 		final String dataSetName = "data-set-23-default-lock.json";
-		final long holdMillis = 2000;
-		final Map.Entry<DataSetInstallationEvent, Long> installation = this.installWhileHeldElsewhere(this.dataSetLockKey(dataSetName), holdMillis,
-				dataSetName);
-		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, installation.getKey().status());
-		Assertions.assertTrue(installation.getValue() >= (holdMillis / 2), "waited " + installation.getValue() + " ms");
+		this.assertWaitedInBackground(this.installWhileHeldElsewhere(this.dataSetLockKey(dataSetName), 2000, dataSetName));
 		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(46, 56)).isPresent());
 	}
 
@@ -920,10 +950,23 @@ public class DataInstallerTest extends ContainerTestHelper {
 	@Test
 	@DisplayName("Event: a failing listener does not affect the installation")
 	public void testFailingListener() throws Exception {
+		final String dataSetName = "data-set-24-lock-none.json";
+		final Logger installerLogger = (Logger) LoggerFactory.getLogger(DataInstaller.class);
+		final ListAppender<ILoggingEvent> appender = new ListAppender<>();
+		appender.start();
+		installerLogger.addAppender(appender);
 		DataInstallerTestEventListener.setFailing(true);
-		final DataSetInstallationEvent event = this.installAndGetEvent("data-set-24-lock-none.json");
-		DataInstallerTestEventListener.setFailing(false);
-		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, event.status());
+		try {
+			this.installAndGetEvent(dataSetName);
+		}
+		finally {
+			DataInstallerTestEventListener.setFailing(false);
+			installerLogger.detachAppender(appender);
+		}
+		// The failure was contained by the installer (not by the endpoint's catch-all).
+		Assertions.assertTrue(appender.list.stream().anyMatch(event -> Level.ERROR.equals(event.getLevel())
+				&& event.getFormattedMessage().equals("A listener of the installation of data set '" + dataSetName + "' failed.")));
+		Assertions.assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().startsWith("Data could not be installed")));
 		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(47, 57)).isPresent());
 	}
 
@@ -940,6 +983,53 @@ public class DataInstallerTest extends ContainerTestHelper {
 		Assertions.assertEquals(DataSetInstallationStatus.FAILED, event.status());
 		Assertions.assertNull(event.contentHash());
 		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(49, 59)).isEmpty());
+	}
+
+	/**
+	 * Installing every data set goes on after one that cannot be read.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Installation goes on after a data set that cannot be read")
+	public void testInstallationContinuesAfterUnreadableDataSet() throws Exception {
+		this.dataInstaller.install();
+		Assertions.assertEquals(DataSetInstallationStatus.FAILED, this.getOnlyEvent("data-set-27-missing-property.json").status());
+		// Data sets sorted after it are installed.
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, this.getOnlyEvent("data-set-4-search-path-template.json").status());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(15, 25)).isPresent());
+		// Waits for the asynchronous data sets, so they don't end after this test's cleanup.
+		this.getOnlyEvent("data-set-2.json");
+		this.getOnlyEvent("data-set-28-async-default-lock.json");
+	}
+
+	/**
+	 * A data set whose lock cannot be taken is reported as failed and not installed.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Lock: a lock that cannot be taken fails the data set, installing nothing")
+	public void testLockFailure() throws Exception {
+		DataInstallerTestLock.setFailing(true);
+		final DataSetInstallationEvent event = this.installAndGetEvent("data-set-23-default-lock.json");
+		DataInstallerTestLock.setFailing(false);
+		Assertions.assertEquals(DataSetInstallationStatus.FAILED, event.status());
+		Assertions.assertTrue(event.message().contains("Lock failure (test)."), event.message());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(46, 56)).isEmpty());
+	}
+
+	/**
+	 * An asynchronous data set is installed under the default lock (on the installer's pool).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Lock (default): an asynchronous data set is installed")
+	public void testAsynchronousDataSetWithLock() throws Exception {
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, this.installAndGetEvent("data-set-28-async-default-lock.json").status());
+		Assertions.assertTrue(TestHelper.waitUntilValid(() -> this.testRepository.findById(new DataInstallerTestEntityKey(50, 60)).orElse(null),
+				Objects::nonNull, TestHelper.LONG_WAIT, TestHelper.SHORT_WAIT));
 	}
 }
 

@@ -2,7 +2,6 @@ package org.coldis.library.service.installer;
 
 import java.util.List;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.function.Supplier;
 
 import org.coldis.library.exception.BusinessException;
@@ -96,45 +95,66 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 	}
 
 	/**
-	 * Takes the locks of a data set for a behavior.
+	 * Takes the data set lock, waiting for it or not.
+	 *
+	 * @param  dataSetKey The data set lock key.
+	 * @param  waitIfBusy Whether to wait for it.
+	 * @return            {@link DataInstallerLockOutcome#RAN} when taken, {@link DataInstallerLockOutcome#BUSY}
+	 *                    otherwise.
+	 */
+	private DataInstallerLockOutcome lockDataSet(
+			final String dataSetKey,
+			final boolean waitIfBusy) {
+		return this.lock(waitIfBusy ? LockBehavior.WAIT_AND_LOCK : LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN
+				: DataInstallerLockOutcome.BUSY;
+	}
+
+	/**
+	 * Takes the locks of a data set for a behavior. Skip locks are advisory locks keyed by a 32-bit hash: two keys
+	 * colliding while both are held would skip a data set (a risk accepted for its tiny probability).
 	 *
 	 * @param  dataSetName The data set name.
 	 * @param  contentHash The content hash.
 	 * @param  behavior    The behavior.
-	 * @return             Whether the installation may go on.
+	 * @param  waitIfBusy  Whether to wait when the behavior says to wait.
+	 * @return             What came of it.
 	 */
-	private boolean lock(
+	private DataInstallerLockOutcome lock(
 			final String dataSetName,
 			final String contentHash,
-			final DataInstallerLockBehavior behavior) {
+			final DataInstallerLockBehavior behavior,
+			final boolean waitIfBusy) {
 		final String dataSetKey = PersistenceDataInstallerLock.getDataSetLockKey(this.applicationName, dataSetName);
 		return switch (behavior) {
-			case NONE -> true;
-			case SKIP -> this.lock(LockBehavior.LOCK_SKIP, dataSetKey);
-			case WAIT -> this.lock(LockBehavior.WAIT_AND_LOCK, dataSetKey);
-			// The same content being installed elsewhere: skip. Other content: wait for it.
+			case NONE -> DataInstallerLockOutcome.RAN;
+			case SKIP -> this.lock(LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN : DataInstallerLockOutcome.SKIPPED;
+			case WAIT -> this.lockDataSet(dataSetKey, waitIfBusy);
+			// The same content being installed elsewhere: skip. Other content: wait for it (or report it busy).
 			case SKIP_SAME_CONTENT ->
 				this.lock(LockBehavior.LOCK_SKIP, PersistenceDataInstallerLock.getContentLockKey(this.applicationName, dataSetName, contentHash))
-						&& this.lock(LockBehavior.WAIT_AND_LOCK, dataSetKey);
+						? this.lockDataSet(dataSetKey, waitIfBusy)
+						: DataInstallerLockOutcome.SKIPPED;
 		};
 	}
 
 	/**
-	 * @see DataInstallerLock#runLocked(String, String, DataInstallerLockBehavior, Supplier)
+	 * @see DataInstallerLock#runLocked(String, String, DataInstallerLockBehavior, boolean, Supplier)
 	 */
 	@Override
 	@Transactional(
 			propagation = Propagation.REQUIRES_NEW,
 			timeoutString = "${org.coldis.configuration.data-installer-lock-timeout:${org.coldis.library.service.transaction.hour-timeout:3600}}"
 	)
-	public <ResultType> Optional<ResultType> runLocked(
+	public <ResultType> DataInstallerLockResult<ResultType> runLocked(
 			final String dataSetName,
 			final String contentHash,
 			final DataInstallerLockBehavior behavior,
+			final boolean waitIfBusy,
 			final Supplier<ResultType> installation) {
-		return this.lock(dataSetName, contentHash, behavior)
-				? Optional.of(Objects.requireNonNull(installation.get(), "The installation of data set '" + dataSetName + "' returned nothing."))
-				: Optional.empty();
+		final DataInstallerLockOutcome outcome = this.lock(dataSetName, contentHash, behavior, waitIfBusy);
+		return new DataInstallerLockResult<>(outcome, DataInstallerLockOutcome.RAN.equals(outcome)
+				? Objects.requireNonNull(installation.get(), "The installation of data set '" + dataSetName + "' returned nothing.")
+				: null);
 	}
 
 }
