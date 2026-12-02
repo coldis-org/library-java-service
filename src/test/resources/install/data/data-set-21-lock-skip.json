@@ -3,6 +3,7 @@
 	"idProperties": ["property1", "property2"],
 	"searchProperties": ["property1", "property2"],
 	"searchOperationPath": "{property1}/{property2}/by-key",
+	"lockBehavior": "SKIP",
 	"data": [
 		{ "property1": 42, "property2": 52, "property3": "skip" }
 	]

@@ -14,6 +14,12 @@ import org.springframework.stereotype.Component;
 public class DataInstallerTestEventListener {
 
 	/**
+	 * Whether the listener throws after recording an event (to test that a failing listener does not affect the
+	 * installation).
+	 */
+	private static volatile boolean failing;
+
+	/**
 	 * Events received.
 	 */
 	private final List<DataSetInstallationEvent> events = new CopyOnWriteArrayList<>();
@@ -27,6 +33,26 @@ public class DataInstallerTestEventListener {
 	public void onInstallation(
 			final DataSetInstallationEvent event) {
 		this.events.add(event);
+		if (DataInstallerTestEventListener.failing) {
+			throw new IllegalStateException("Listener failure (test).");
+		}
+	}
+
+	/**
+	 * Sets whether the listener throws after recording an event.
+	 *
+	 * @param failing Whether it throws.
+	 */
+	public static void setFailing(
+			final boolean failing) {
+		DataInstallerTestEventListener.failing = failing;
+	}
+
+	/**
+	 * Forgets every event.
+	 */
+	public void clearAll() {
+		this.events.clear();
 	}
 
 	/**

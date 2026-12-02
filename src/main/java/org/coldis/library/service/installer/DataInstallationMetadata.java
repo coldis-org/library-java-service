@@ -75,7 +75,7 @@ public class DataInstallationMetadata {
 	 * What to do about other instances installing the same data set (<code>null</code> for the
 	 * <code>org.coldis.configuration.data-installer-lock</code> default).
 	 */
-	private DataInstallerLockBehavior lock;
+	private DataInstallerLockBehavior lockBehavior;
 
 	/**
 	 * Gets the asynchronously.
@@ -294,18 +294,18 @@ public class DataInstallationMetadata {
 	 *
 	 * @return The lock behavior (<code>null</code> for the default).
 	 */
-	public DataInstallerLockBehavior getLock() {
-		return this.lock;
+	public DataInstallerLockBehavior getLockBehavior() {
+		return this.lockBehavior;
 	}
 
 	/**
 	 * Sets the lock behavior.
 	 *
-	 * @param lock New lock behavior.
+	 * @param lockBehavior New lock behavior.
 	 */
-	public void setLock(
-			final DataInstallerLockBehavior lock) {
-		this.lock = lock;
+	public void setLockBehavior(
+			final DataInstallerLockBehavior lockBehavior) {
+		this.lockBehavior = lockBehavior;
 	}
 
 	/**
@@ -317,7 +317,7 @@ public class DataInstallationMetadata {
 		int result = 1;
 		result = (prime * result) + Arrays.hashCode(this.idProperties);
 		result = (prime * result) + Arrays.hashCode(this.searchProperties);
-		result = (prime * result) + Objects.hash(this.asynchronously, this.createOnly, this.data, this.idPropertiesStrategy, this.lock, this.searchOperationPath,
+		result = (prime * result) + Objects.hash(this.asynchronously, this.createOnly, this.data, this.idPropertiesStrategy, this.lockBehavior, this.searchOperationPath,
 				this.searchPropertiesStrategy, this.serviceClientBean, this.serviceOperationUrl, this.versionProperty);
 		return result;
 	}
@@ -340,7 +340,7 @@ public class DataInstallationMetadata {
 				&& (this.idPropertiesStrategy == other.idPropertiesStrategy) && Objects.equals(this.searchOperationPath, other.searchOperationPath)
 				&& Arrays.equals(this.searchProperties, other.searchProperties) && (this.searchPropertiesStrategy == other.searchPropertiesStrategy)
 				&& Objects.equals(this.serviceClientBean, other.serviceClientBean) && Objects.equals(this.serviceOperationUrl, other.serviceOperationUrl)
-				&& (this.lock == other.lock) && Objects.equals(this.versionProperty, other.versionProperty);
+				&& (this.lockBehavior == other.lockBehavior) && Objects.equals(this.versionProperty, other.versionProperty);
 	}
 
 }

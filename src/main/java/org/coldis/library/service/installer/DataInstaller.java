@@ -5,10 +5,13 @@ import java.io.UncheckedIOException;
 import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,7 +27,6 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
-import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.text.StringEscapeUtils;
 import org.coldis.library.model.view.ModelView;
 import org.coldis.library.serialization.ObjectMapperHelper;
@@ -157,7 +159,7 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	/**
 	 * What to do, by default, about other instances installing the same data set.
 	 */
-	@Value("${org.coldis.configuration.data-installer-lock:SKIP}")
+	@Value("${org.coldis.configuration.data-installer-lock:SKIP_SAME_CONTENT}")
 	private DataInstallerLockBehavior defaultLockBehavior;
 
 	/**
@@ -425,10 +427,15 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	private static BigDecimal readVersion(
 			final Object version,
 			final String description) {
-		if (!(version instanceof Number) && !((version instanceof String) && NumberUtils.isCreatable((String) version))) {
-			throw new IllegalArgumentException(description + " must be a number, but is '" + version + "'.");
+		try {
+			if (!(version instanceof Number) && !(version instanceof String)) {
+				throw new NumberFormatException();
+			}
+			return new BigDecimal(version.toString().trim());
 		}
-		return new BigDecimal(version.toString());
+		catch (final NumberFormatException exception) {
+			throw new IllegalArgumentException(description + " must be a decimal number, but is '" + version + "'.", exception);
+		}
 	}
 
 	/**
@@ -460,8 +467,21 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
-	 * Installs a data object: creates it if it does not exist, or updates it (unless the data set is create-only
-	 * or its version is not newer).
+	 * Fails a data object before installing it.
+	 *
+	 * @param  dataObject The data object.
+	 * @param  reason     Why it fails.
+	 * @return            The failed result.
+	 */
+	private DataInstallerObjectResult failObject(
+			final Map<String, Object> dataObject,
+			final String reason) {
+		DataInstaller.LOGGER.error("Object '" + this.serializeForLog(dataObject) + "' not installed: " + reason);
+		return new DataInstallerObjectResult(DataInstallerObjectOutcome.FAILED, DataInstaller.maskForEvent(dataObject), null, reason);
+	}
+
+	/**
+	 * Installs a data object whose version (if any) is valid.
 	 *
 	 * @param  serviceClient      Service client.
 	 * @param  dataSetMetadata    Data set metadata.
@@ -469,7 +489,7 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	 * @param  searchOperationUrl Its search operation URL.
 	 * @return                    What was done with it.
 	 */
-	private DataInstallerObjectResult installObject(
+	private DataInstallerObjectResult installValidObject(
 			final GenericRestServiceClient serviceClient,
 			final DataInstallationMetadata dataSetMetadata,
 			final Map<String, Object> dataObject,
@@ -491,12 +511,8 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		String message = null;
 		// If the object does not exist.
 		if (existentDataObject == null) {
-			// Tries to create the object (with a version, when the data set has versions).
+			// Tries to create the object.
 			try {
-				if (StringUtils.isNotBlank(dataSetMetadata.getVersionProperty())) {
-					DataInstaller.readVersion(dataObject.get(dataSetMetadata.getVersionProperty()),
-							"Version property '" + dataSetMetadata.getVersionProperty() + "'");
-				}
 				serviceClient.executeOperation(this.getActualServiceOperationUrl(dataSetMetadata.getServiceOperationUrl()), HttpMethod.POST, null, dataObject, null,
 						new ParameterizedTypeReference<Void>() {});
 				DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' created.");
@@ -544,14 +560,45 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
+	 * Installs a data object: creates it if it does not exist, or updates it (unless the data set is create-only
+	 * or its version is not newer).
+	 *
+	 * @param  serviceClient      Service client.
+	 * @param  dataSetMetadata    Data set metadata.
+	 * @param  dataObject         The data object.
+	 * @param  searchOperationUrl Its search operation URL.
+	 * @return                    What was done with it.
+	 */
+	private DataInstallerObjectResult installObject(
+			final GenericRestServiceClient serviceClient,
+			final DataInstallationMetadata dataSetMetadata,
+			final Map<String, Object> dataObject,
+			final String searchOperationUrl) {
+		// With versions, an object of the data set without a valid version fails before anything is done with it.
+		String invalidVersion = null;
+		if (StringUtils.isNotBlank(dataSetMetadata.getVersionProperty())) {
+			try {
+				DataInstaller.readVersion(dataObject.get(dataSetMetadata.getVersionProperty()), "Version property '" + dataSetMetadata.getVersionProperty() + "'");
+			}
+			catch (final IllegalArgumentException exception) {
+				invalidVersion = exception.getLocalizedMessage();
+			}
+		}
+		return (invalidVersion == null ? this.installValidObject(serviceClient, dataSetMetadata, dataObject, searchOperationUrl)
+				: this.failObject(dataObject, invalidVersion));
+	}
+
+	/**
 	 * Install data set.
 	 *
 	 * @param  dataSetName     Data set name.
+	 * @param  contentHash     Hash of the data set's resolved content.
 	 * @param  dataSetMetadata Data set metadata.
 	 * @return                 The installation event.
 	 */
 	private DataSetInstallationEvent installDataSet(
 			final String dataSetName,
+			final String contentHash,
 			final DataInstallationMetadata dataSetMetadata) {
 		DataSetInstallationEvent installationEvent;
 		try {
@@ -570,7 +617,7 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 			for (int objectIndex = 0; objectIndex < dataObjects.size(); objectIndex++) {
 				objectResults.add(this.installObject(serviceClient, dataSetMetadata, dataObjects.get(objectIndex), searchOperationUrls.get(objectIndex)));
 			}
-			installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.INSTALLED, objectResults, null);
+			installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, DataSetInstallationStatus.INSTALLED, objectResults, null);
 			// Logs the model data installation.
 			DataInstaller.LOGGER.info("Data installer finished for '" + dataSetName + "' (URL: '" + dataSetMetadata.getServiceOperationUrl() + "') with '"
 					+ installationEvent.count(DataInstallerObjectOutcome.CREATED) + "' created, '" + installationEvent.count(DataInstallerObjectOutcome.UPDATED)
@@ -581,7 +628,7 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		// If the data sets installation fails.
 		catch (final Exception exception) {
 			DataInstaller.LOGGER.error("Data installer finished for '" + dataSetName + "'.", exception);
-			installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage());
+			installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage());
 		}
 		return installationEvent;
 	}
@@ -603,35 +650,40 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
-	 * Installs a data set holding its lock (see {@link DataInstallerLockBehavior}), and publishes the
-	 * installation event.
+	 * Installs a data set, holding its locks unless the lock behavior is {@link DataInstallerLockBehavior#NONE} or
+	 * there is no lock service, and publishes the installation event.
 	 *
 	 * @param dataSetName     Data set name.
+	 * @param contentHash     Hash of the data set's resolved content.
 	 * @param dataSetMetadata Data set metadata.
 	 */
-	private void installDataSetLocked(
+	private void installDataSetAndPublishEvent(
 			final String dataSetName,
+			final String contentHash,
 			final DataInstallationMetadata dataSetMetadata) {
-		final DataInstallerLockBehavior lockBehavior = (dataSetMetadata.getLock() == null ? this.defaultLockBehavior : dataSetMetadata.getLock());
+		final DataInstallerLockBehavior lockBehavior = (dataSetMetadata.getLockBehavior() == null ? this.defaultLockBehavior
+				: dataSetMetadata.getLockBehavior());
 		final DataInstallerLock lock = this.dataInstallerLock.getIfAvailable();
 		DataSetInstallationEvent installationEvent;
-		// Without a lock.
+		// Without a lock (no lock transaction is opened).
 		if ((lock == null) || DataInstallerLockBehavior.NONE.equals(lockBehavior)) {
-			installationEvent = this.installDataSet(dataSetName, dataSetMetadata);
+			installationEvent = this.installDataSet(dataSetName, contentHash, dataSetMetadata);
 		}
-		// With the lock: skipped (or waited for) when another instance holds it.
+		// With the locks: skipped (or waited for) when another instance holds them.
 		else {
 			try {
-				installationEvent = lock.runLocked(dataSetName, lockBehavior, () -> this.installDataSet(dataSetName, dataSetMetadata)).orElseGet(() -> {
-					DataInstaller.LOGGER.info("Data set '" + dataSetName + "' skipped: another instance is installing it.");
-					return new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.SKIPPED_LOCKED, List.of(),
-							"Another instance is installing this data set.");
-				});
+				installationEvent = lock.runLocked(dataSetName, contentHash, lockBehavior, () -> this.installDataSet(dataSetName, contentHash, dataSetMetadata))
+						.orElseGet(() -> {
+							DataInstaller.LOGGER.info("Data set '" + dataSetName + "' skipped: another instance is installing it.");
+							return new DataSetInstallationEvent(dataSetName, contentHash, DataSetInstallationStatus.SKIPPED_LOCKED, List.of(),
+									"Another instance is installing this data set.");
+						});
 			}
 			// If the lock cannot be taken, the data set is not installed.
 			catch (final RuntimeException exception) {
 				DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its lock could not be taken.", exception);
-				installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage());
+				installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, DataSetInstallationStatus.FAILED, List.of(),
+						exception.getLocalizedMessage());
 			}
 		}
 		this.publishInstallationEvent(installationEvent);
@@ -707,62 +759,78 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	/**
 	 * Resolves the JSON includes of a data set (see {@link DataSetIncludeResolver}).
 	 *
-	 * @param  dataSetName    The data set name.
 	 * @param  dataSetContent The data set content, text placeholders resolved.
-	 * @return                The data set content with its includes resolved, or <code>null</code> if
-	 *                        they cannot be (logged as an error: the data set is not installed).
+	 * @return                The data set content with its includes resolved.
 	 */
 	private String resolveIncludes(
-			final String dataSetName,
 			final String dataSetContent) {
-		String resolvedContent = null;
-		try {
-			resolvedContent = new DataSetIncludeResolver(this.objectMapper, this::identifyIncludedResource, this::readIncludedResource)
-					.resolve(dataSetContent);
-		}
-		// If an include cannot be resolved, the whole data set is left out (installing part of an object
-		// would be worse than installing none of it).
-		catch (final RuntimeException exception) {
-			DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its content could not be parsed or its includes resolved.", exception);
-			this.publishInstallationEvent(
-					new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage()));
-		}
-		return resolvedContent;
+		return new DataSetIncludeResolver(this.objectMapper, this::identifyIncludedResource, this::readIncludedResource).resolve(dataSetContent);
 	}
 
 	/**
-	 * Installs the content of a data set (placeholders and includes resolved).
+	 * Hashes a data set's resolved content.
 	 *
-	 * @param  dataSetName    The data set name.
-	 * @param  dataSetContent The data set content.
-	 * @throws Exception      If the data set cannot be read.
+	 * @param  dataSetContent The content.
+	 * @return                Its SHA-256 hash, in hexadecimal.
+	 */
+	private static String hashContent(
+			final String dataSetContent) {
+		try {
+			return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(dataSetContent.getBytes(StandardCharsets.UTF_8)));
+		}
+		catch (final NoSuchAlgorithmException exception) {
+			throw new IllegalStateException("SHA-256 is not available.", exception);
+		}
+	}
+
+	/**
+	 * Reads a data set: resolves its placeholders and includes, and parses its metadata.
+	 *
+	 * @param  originalContent The data set's own text.
+	 * @return                 The resolved content and its metadata.
+	 * @throws Exception       If the data set cannot be read.
+	 */
+	private Map.Entry<String, DataInstallationMetadata> readDataSet(
+			final String originalContent) throws Exception {
+		final String dataSetContent = this.resolveTextPlaceholders(originalContent);
+		// Only a data set whose own text may have includes is resolved (text inserted by the other
+		// placeholders does not turn includes on), and then installed from the resolved text.
+		final String resolvedContent = (DataSetIncludeResolver.mayHaveIncludes(originalContent) ? this.resolveIncludes(dataSetContent) : dataSetContent);
+		return Map.entry(resolvedContent, ObjectMapperHelper.deserialize(this.objectMapper, resolvedContent, DataInstallationMetadata.class, false));
+	}
+
+	/**
+	 * Installs a data set (synchronously or not, as its metadata says).
+	 *
+	 * @param dataSetName     The data set name.
+	 * @param contentHash     Hash of the data set's resolved content.
+	 * @param dataSetMetadata The data set metadata.
 	 */
 	private void installDataSetContent(
 			final String dataSetName,
-			final String dataSetContent) throws Exception {
-		// Gets the installation metadata.
-		final DataInstallationMetadata dataSetMetadata = ObjectMapperHelper.deserialize(this.objectMapper, dataSetContent,
-				DataInstallationMetadata.class, false);
+			final String contentHash,
+			final DataInstallationMetadata dataSetMetadata) {
 		if (dataSetMetadata.getAsynchronously()) {
 			CompletableFuture.runAsync(new Runnable() {
 
 				@Override
 				public void run() {
-					DataInstaller.this.installDataSetLocked(dataSetName, dataSetMetadata);
+					DataInstaller.this.installDataSetAndPublishEvent(dataSetName, contentHash, dataSetMetadata);
 				}
 			}, DataInstaller.THREAD_POOL);
 		}
 		else {
 			// Installs the data set.
-			this.installDataSetLocked(dataSetName, dataSetMetadata);
+			this.installDataSetAndPublishEvent(dataSetName, contentHash, dataSetMetadata);
 		}
 	}
 
 	/**
-	 * Processes and installs a single data set resource.
+	 * Processes and installs a single data set resource. A data set that cannot be read (its text, placeholders,
+	 * includes or metadata) is not installed and is reported as failed; the other data sets are still installed.
 	 *
 	 * @param  dataSet   The resource to install.
-	 * @throws Exception If the data set cannot be read.
+	 * @throws Exception If the data set file cannot be read.
 	 */
 	private void installResource(
 			final Resource dataSet) throws Exception {
@@ -773,20 +841,21 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 			// Logs it.
 			DataInstaller.LOGGER.info("Ignoring data installation for data set '" + dataSetName + "'.");
 		}
-		// Otherwise, installs it, unless its includes cannot be resolved.
+		// Otherwise, installs it, unless it cannot be read.
 		else {
-			final String originalContent = StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8"));
-			final String dataSetContent = this.resolveTextPlaceholders(originalContent);
-			// Only a data set whose own text may have includes is resolved (text inserted by the other
-			// placeholders does not turn includes on), and then installed from the resolved text.
-			if (!DataSetIncludeResolver.mayHaveIncludes(originalContent)) {
-				this.installDataSetContent(dataSetName, dataSetContent);
+			Map.Entry<String, DataInstallationMetadata> readDataSet = null;
+			try {
+				readDataSet = this.readDataSet(StreamUtils.copyToString(dataSet.getInputStream(), Charset.forName("UTF-8")));
 			}
-			else {
-				final String resolvedContent = this.resolveIncludes(dataSetName, dataSetContent);
-				if (resolvedContent != null) {
-					this.installDataSetContent(dataSetName, resolvedContent);
-				}
+			// If the data set cannot be read, none of it is installed (installing part of an object would be worse
+			// than installing none of it).
+			catch (final Exception exception) {
+				DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its content could not be parsed or its includes resolved.", exception);
+				this.publishInstallationEvent(
+						new DataSetInstallationEvent(dataSetName, null, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage()));
+			}
+			if (readDataSet != null) {
+				this.installDataSetContent(dataSetName, DataInstaller.hashContent(readDataSet.getKey()), readDataSet.getValue());
 			}
 		}
 	}

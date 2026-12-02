@@ -5,6 +5,7 @@ import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 
 /**
@@ -19,14 +20,17 @@ public class DataInstallerLockAutoConfiguration {
 	/**
 	 * Data installer lock.
 	 *
-	 * @param  lockService Lock service.
-	 * @return             The data installer lock.
+	 * @param  lockService     Lock service.
+	 * @param  applicationName Application name (part of the lock keys).
+	 * @return                 The data installer lock.
 	 */
 	@Bean
 	@ConditionalOnMissingBean
 	public DataInstallerLock dataInstallerLock(
-			final LockServiceComponent lockService) {
-		return new PersistenceDataInstallerLock(lockService);
+			final LockServiceComponent lockService,
+			@Value("${spring.application.name:}")
+			final String applicationName) {
+		return new PersistenceDataInstallerLock(lockService, applicationName);
 	}
 
 }

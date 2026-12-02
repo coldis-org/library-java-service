@@ -3,31 +3,42 @@
 ## Lock
 
 Instances of a service starting together would install the same data sets at the same time. With
-the persistence library and its lock service available, each data set is installed holding a
-database advisory lock (namespace `org.coldis.library.service.installer`, key: the data set file
-name), in a transaction of its own that lasts the whole installation of the data set (one
-connection per data set being installed).
+the persistence library and its lock service (`LockServiceComponent`) available, each data set is
+installed holding database advisory locks (namespace `org.coldis.library.service.installer`, keys
+made of the application name (`spring.application.name`), the data set file name and, for the
+default behaviour, the hash of its resolved content).
 
-| Behaviour | What an instance does when another holds the lock |
+| `lockBehavior` | What an instance does when another one holds the lock |
 |---|---|
-| `SKIP` (default) | Skips the data set: the other instance is installing it. |
+| `SKIP_SAME_CONTENT` (default) | Skips when the other is installing the **same content** of the data set (installing it again changes nothing); **waits** when it is installing **different content**, then installs it. A new release's data set is not dropped while an old release installs its own (rolling deploys). |
+| `SKIP` | Skips, whatever content the other is installing. |
 | `WAIT` | Waits for the lock, then installs the data set. |
 | `NONE` | No lock: installs it anyway (the behaviour before the lock existed). |
 
-- Default for every data set: `org.coldis.configuration.data-installer-lock` (`SKIP`).
-- Per data set: `"lock": "WAIT"` (or `SKIP`, `NONE`) in its metadata.
-- Without the persistence lock service (no persistence dependency, or no `LockServiceComponent`
-  bean), data sets are installed without a lock, as before.
-- The lock transaction has its own timeout, `org.coldis.configuration.data-installer-lock-timeout`
-  (seconds, one hour by default), instead of the default transaction timeout (5 seconds): the REST
-  calls made while it is open stop at its deadline, so it must cover the whole data set.
+- Default for every data set: `org.coldis.configuration.data-installer-lock` (`SKIP_SAME_CONTENT`).
+- Per data set: `"lockBehavior": "WAIT"` (or another value) in its metadata.
+- Without the persistence lock service, data sets are installed without a lock, as before.
 - The lock only keeps installations from overlapping. An instance that starts after another one
   finished installs the data set again.
+
+**Cost.** The locks are held by a transaction of its own for the whole installation of the data
+set, including the REST calls it makes, so each data set being installed holds one database
+connection, and so does each instance waiting for a lock. Size the connection pool for the data
+sets installed at the same time (the asynchronous installer pool plus the synchronous one). The
+installation endpoint (`/install/data`, `/install/data/{fileName}`) takes the same locks: repeated
+calls for a data set that waits hold a connection each while they wait.
+
+**Timeout.** The lock transaction has its own timeout,
+`org.coldis.configuration.data-installer-lock-timeout` (seconds, one hour by default), instead of
+the default transaction timeout (5 seconds): the REST calls made while it is open stop at its
+deadline, so it must cover the whole data set.
 
 ## Versions
 
 `"versionProperty": "<property>"` in a data set's metadata names the property holding each
-object's version (a number, or a string holding one). An existing object is then:
+object's version (a decimal number, or a string holding one). Every object of the data set must
+have a valid version, or it fails (`FAILED`) before anything is done with it. An existing object is
+then:
 
 | Data set version vs existing | Outcome |
 |---|---|
@@ -35,12 +46,10 @@ object's version (a number, or a string holding one). An existing object is then
 | equal | `UNCHANGED` (kept) |
 | older | `OUTDATED` (kept, reported) |
 
-An object of the data set without a version fails (`FAILED`), whether it exists or not. Without a
-version property, existing objects are updated as before (unless the data set is `createOnly`,
-which keeps them: `UNCHANGED`).
-
-The service the data is installed through should enforce the same rule: the installer's check
-saves the update call, but does not make a stale update impossible.
+Versions are compared as numbers (`10` is newer than `9`). A create-only data set keeps existing
+objects (`UNCHANGED`) without comparing versions. The service the data is installed through should
+enforce the same rule: the installer's check saves the update call, but does not make a stale update
+impossible.
 
 ## Installation events
 
@@ -48,12 +57,16 @@ After each data set, the installer publishes a `DataSetInstallationEvent` (Sprin
 event) with:
 
 - `status`: `INSTALLED`, `SKIPPED_LOCKED` (another instance held the lock) or `FAILED` (the data set
-  as a whole: content, includes or search operation could not be resolved, so nothing was
-  installed);
+  as a whole: its content, placeholders, includes, metadata, search operation or lock could not be
+  resolved, so nothing was installed; the other data sets are still installed);
+- `contentHash`: the SHA-256 of the data set's resolved content (`null` when it could not be read);
 - `objectResults`: for an installed data set, each object's outcome (`CREATED`, `UPDATED`,
-  `UNCHANGED`, `OUTDATED`, `FAILED`), the object, the object that existed before (both with
-  credentials masked) and a message when it failed or was kept.
+  `UNCHANGED`, `OUTDATED`, `FAILED`), the object, the object that existed before and a message when
+  it failed or was kept.
 
-Listeners run in the installing thread (for asynchronous data sets, the installer's thread
-pool). A listener that throws is logged and does not affect the installation. Typical use:
-notify which objects were created or updated, and summarize the rest.
+The objects have only credential-like properties masked (`password`, `secret`, `token`, ...).
+Personal and business data is not masked: report chosen properties (identifiers, names, versions)
+instead of forwarding objects as they are to chat, e-mail or external logs.
+
+Listeners run in the installing thread (for asynchronous data sets, the installer's thread pool). A
+listener that throws is logged and does not affect the installation.
