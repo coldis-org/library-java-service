@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Objects;
 
 import org.apache.commons.lang3.StringUtils;
+import org.coldis.library.helper.IpAddressHelper;
+import org.coldis.library.helper.IpAddressRange;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -169,7 +171,7 @@ public class ClientIpAddressResolver {
 	 */
 	public boolean isConnectionFromTrustedProxy(
 			final String connectionRemoteAddress) {
-		return this.isTrustedProxyAddress(IpAddressRange.parseIpAddressLiteral(connectionRemoteAddress));
+		return this.isTrustedProxyAddress(IpAddressHelper.parseIpAddressLiteral(connectionRemoteAddress));
 	}
 
 	/**
@@ -189,7 +191,7 @@ public class ClientIpAddressResolver {
 		final String[] headerEntries = clientIpAddressHeaderValue.split(",", -1);
 		boolean isWalkingHeaderEntries = true;
 		for (Integer headerEntryIndex = headerEntries.length - 1; isWalkingHeaderEntries && (headerEntryIndex >= 0); headerEntryIndex--) {
-			final InetAddress headerEntryAddress = IpAddressRange.parseIpAddressLiteral(headerEntries[headerEntryIndex]);
+			final InetAddress headerEntryAddress = IpAddressHelper.parseIpAddressLiteral(headerEntries[headerEntryIndex]);
 			if (headerEntryAddress == null) {
 				ClientIpAddressResolver.LOGGER.debug("Client IP address header entry {} from a trusted proxy is not an IP address literal; the walk stops at {}.",
 						headerEntryIndex, resolvedClientIpAddress);
@@ -223,7 +225,7 @@ public class ClientIpAddressResolver {
 			final String clientIpAddressHeaderValue) {
 		String resolvedClientIpAddress = null;
 		if (StringUtils.isNotBlank(connectionRemoteAddress)) {
-			final InetAddress connectionAddress = IpAddressRange.parseIpAddressLiteral(connectionRemoteAddress);
+			final InetAddress connectionAddress = IpAddressHelper.parseIpAddressLiteral(connectionRemoteAddress);
 			if (connectionAddress == null) {
 				resolvedClientIpAddress = connectionRemoteAddress.strip();
 			}
