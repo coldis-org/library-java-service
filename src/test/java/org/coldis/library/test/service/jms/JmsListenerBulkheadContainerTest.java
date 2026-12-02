@@ -625,8 +625,11 @@ public class JmsListenerBulkheadContainerTest extends ContainerTestHelper {
 		});
 		this.send(queue, 3);
 		listenerContainer.start();
-		JmsListenerBulkheadTestSupport.waitUntil(() -> (registry.getBulkhead(group) != null) && (registry.getBulkhead(group).getWaiting() == 2),
-				"two gated consumers");
+		// The permit holder's message must be in the handler before stopping: until it is, the permit holder may still be
+		// receiving it, and a stop in that window rejects it instead of letting the handler finish.
+		JmsListenerBulkheadTestSupport.waitUntil(
+				() -> (processed.get() == 1) && (registry.getBulkhead(group) != null) && (registry.getBulkhead(group).getWaiting() == 2),
+				"first message in the handler and two gated consumers");
 		final JmsListenerBulkhead bulkhead = registry.getBulkhead(group);
 		Assertions.assertEquals(0, bulkhead.getWaitingWithMessage());
 
@@ -671,7 +674,9 @@ public class JmsListenerBulkheadContainerTest extends ContainerTestHelper {
 		});
 		this.send(queue, 3);
 		listenerContainer.start();
-		JmsListenerBulkheadTestSupport.waitUntil(() -> registry.getBulkhead(group).getWaitingWithMessage() == 2, "two consumers holding a message");
+		// The permit holder's message must be in the handler before stopping (see testStopWhileGated).
+		JmsListenerBulkheadTestSupport.waitUntil(() -> (processed.get() == 1) && (registry.getBulkhead(group).getWaitingWithMessage() == 2),
+				"first message in the handler and two consumers holding a message");
 		final JmsListenerBulkhead bulkhead = registry.getBulkhead(group);
 
 		listenerContainer.stop();
@@ -716,8 +721,11 @@ public class JmsListenerBulkheadContainerTest extends ContainerTestHelper {
 		final DefaultMessageListenerContainer listenerContainer = this.createContainer(factory, registry, queue, "3-3", handler);
 		this.send(queue, 3);
 		listenerContainer.start();
-		JmsListenerBulkheadTestSupport.waitUntil(() -> (registry.getBulkhead(group) != null) && (registry.getBulkhead(group).getWaiting() == 2),
-				"two gated consumers");
+		// The permit holder's message must be in the handler before stopping: until it is, the permit holder may still be
+		// receiving it, and a stop in that window rejects it instead of letting the handler finish.
+		JmsListenerBulkheadTestSupport.waitUntil(
+				() -> (processed.get() == 1) && (registry.getBulkhead(group) != null) && (registry.getBulkhead(group).getWaiting() == 2),
+				"first message in the handler and two gated consumers");
 		final JmsListenerBulkhead bulkhead = registry.getBulkhead(group);
 
 		final Thread shutdownThread = Thread.ofPlatform().name("bulkhead-container-shutdown").start(listenerContainer::shutdown);
@@ -766,7 +774,9 @@ public class JmsListenerBulkheadContainerTest extends ContainerTestHelper {
 		final DefaultMessageListenerContainer listenerContainer = this.createContainer(factory, registry, queue, "3-3", handler);
 		this.send(queue, 3);
 		listenerContainer.start();
-		JmsListenerBulkheadTestSupport.waitUntil(() -> registry.getBulkhead(group).getWaitingWithMessage() == 2, "two consumers holding a message");
+		// The permit holder's message must be in the handler before stopping (see testStopWhileGated).
+		JmsListenerBulkheadTestSupport.waitUntil(() -> (processed.get() == 1) && (registry.getBulkhead(group).getWaitingWithMessage() == 2),
+				"first message in the handler and two consumers holding a message");
 		final JmsListenerBulkhead bulkhead = registry.getBulkhead(group);
 
 		final Thread shutdownThread = Thread.ofPlatform().name("bulkhead-container-shutdown-held").start(listenerContainer::shutdown);
