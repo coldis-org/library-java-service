@@ -3,10 +3,19 @@ package org.coldis.library.test.service.installer;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.commons.lang3.ArrayUtils;
 import org.coldis.library.helper.DateTimeHelper;
+import org.coldis.library.persistence.LockBehavior;
+import org.coldis.library.persistence.lock.LockServiceComponent;
 import org.coldis.library.service.installer.DataInstaller;
+import org.coldis.library.service.installer.DataInstallerObjectOutcome;
+import org.coldis.library.service.installer.DataSetInstallationEvent;
+import org.coldis.library.service.installer.DataSetInstallationStatus;
+import org.coldis.library.service.installer.PersistenceDataInstallerLock;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.test.TestWithContainer;
@@ -82,6 +91,18 @@ public class DataInstallerTest extends ContainerTestHelper {
 	 */
 	@Autowired
 	private DataInstaller dataInstaller;
+
+	/**
+	 * Installation events.
+	 */
+	@Autowired
+	private DataInstallerTestEventListener eventListener;
+
+	/**
+	 * Lock service.
+	 */
+	@Autowired
+	private LockServiceComponent lockService;
 
 	/**
 	 * Cleans test data.
@@ -553,4 +574,169 @@ public class DataInstallerTest extends ContainerTestHelper {
 				data -> Objects.equals(expectedEntity, data), TestHelper.LONG_WAIT, TestHelper.SHORT_WAIT));
 		Assertions.assertTrue(appender.list.stream().noneMatch(event -> event.getFormattedMessage().contains("'" + dataSetName + "' not installed")));
 	}
+
+	/**
+	 * Gets the only event of a data set since it was last cleared.
+	 *
+	 * @param  dataSetName The data set name.
+	 * @return             The event.
+	 */
+	private DataSetInstallationEvent getOnlyEvent(
+			final String dataSetName) {
+		final List<DataSetInstallationEvent> events = this.eventListener.getEvents(dataSetName);
+		Assertions.assertEquals(1, events.size(), events.toString());
+		return events.get(0);
+	}
+
+	/**
+	 * Installs a data set and gets its event.
+	 *
+	 * @param  dataSetName The data set name.
+	 * @return             The installation event.
+	 */
+	private DataSetInstallationEvent installAndGetEvent(
+			final String dataSetName) {
+		this.eventListener.clear(dataSetName);
+		this.dataInstaller.install(dataSetName);
+		return this.getOnlyEvent(dataSetName);
+	}
+
+	/**
+	 * With a version property, an existing object is updated only when the data set's version is newer: the
+	 * same version keeps it (unchanged), an older one keeps it (outdated).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Versions: created, then kept when outdated or unchanged, updated when newer")
+	public void testVersions() throws Exception {
+		final String dataSetName = "data-set-19-versions.json";
+		final DataInstallerTestEntityKey key = new DataInstallerTestEntityKey(40, 50);
+		DataSetInstallationEvent event = this.installAndGetEvent(dataSetName);
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, event.status());
+		Assertions.assertEquals(DataInstallerObjectOutcome.CREATED, event.objectResults().get(0).outcome());
+		Assertions.assertEquals("2", this.testRepository.findById(key).orElseThrow().getProperty3());
+
+		// A newer version exists: kept.
+		this.changeProperty3(key, "3");
+		event = this.installAndGetEvent(dataSetName);
+		Assertions.assertEquals(DataInstallerObjectOutcome.OUTDATED, event.objectResults().get(0).outcome());
+		Assertions.assertEquals("3", event.objectResults().get(0).existingObject().get("property3"));
+		Assertions.assertEquals("3", this.testRepository.findById(key).orElseThrow().getProperty3());
+
+		// An older version exists: updated.
+		this.changeProperty3(key, "1");
+		event = this.installAndGetEvent(dataSetName);
+		Assertions.assertEquals(DataInstallerObjectOutcome.UPDATED, event.objectResults().get(0).outcome());
+		Assertions.assertEquals("2", this.testRepository.findById(key).orElseThrow().getProperty3());
+
+		// The same version exists: unchanged.
+		event = this.installAndGetEvent(dataSetName);
+		Assertions.assertEquals(DataInstallerObjectOutcome.UNCHANGED, event.objectResults().get(0).outcome());
+		Assertions.assertEquals(1, event.count(DataInstallerObjectOutcome.UNCHANGED));
+	}
+
+	/**
+	 * With a version property, an object without a version fails (and is not created).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Versions: an object without a version fails")
+	public void testVersionMissing() throws Exception {
+		final DataSetInstallationEvent event = this.installAndGetEvent("data-set-20-version-missing.json");
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, event.status());
+		Assertions.assertEquals(DataInstallerObjectOutcome.FAILED, event.objectResults().get(0).outcome());
+		Assertions.assertTrue(event.objectResults().get(0).message().contains("Version property 'property1x' must be a number"),
+				event.objectResults().get(0).message());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(41, 51)).isEmpty());
+	}
+
+	/**
+	 * Runs an action while this thread's transaction holds the installer lock of a data set (as another
+	 * instance installing it would).
+	 *
+	 * @param  dataSetName The data set name.
+	 * @param  action      The action.
+	 * @throws Exception   If the lock cannot be taken.
+	 */
+	@Transactional
+	private void holdingDataSetLock(
+			final String dataSetName,
+			final Runnable action) throws Exception {
+		this.lockService.lockKeys(LockBehavior.WAIT_AND_LOCK, PersistenceDataInstallerLock.LOCK_NAMESPACE, List.of(dataSetName));
+		action.run();
+	}
+
+	/**
+	 * By default, a data set whose lock another instance holds is skipped.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Lock: a data set locked by another instance is skipped by default")
+	public void testLockSkip() throws Exception {
+		final String dataSetName = "data-set-21-lock-skip.json";
+		this.eventListener.clear(dataSetName);
+		this.holdingDataSetLock(dataSetName, () -> this.dataInstaller.install(dataSetName));
+		final DataSetInstallationEvent event = this.getOnlyEvent(dataSetName);
+		Assertions.assertEquals(DataSetInstallationStatus.SKIPPED_LOCKED, event.status());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(42, 52)).isEmpty());
+
+		// Once the lock is released, it is installed.
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, this.installAndGetEvent(dataSetName).status());
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(42, 52)).isPresent());
+	}
+
+	/**
+	 * A data set set to wait for its lock is installed once the other instance releases it.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Lock: a data set set to wait is installed after the other instance releases the lock")
+	public void testLockWait() throws Exception {
+		final String dataSetName = "data-set-22-lock-wait.json";
+		final long holdMillis = 2000;
+		final CountDownLatch lockHeld = new CountDownLatch(1);
+		final CompletableFuture<Void> otherInstance = CompletableFuture.runAsync(() -> {
+			try {
+				this.holdingDataSetLock(dataSetName, () -> {
+					lockHeld.countDown();
+					try {
+						Thread.sleep(holdMillis);
+					}
+					catch (final InterruptedException exception) {
+						Thread.currentThread().interrupt();
+					}
+				});
+			}
+			catch (final Exception exception) {
+				throw new IllegalStateException(exception);
+			}
+		});
+		Assertions.assertTrue(lockHeld.await(30, TimeUnit.SECONDS));
+		final long start = System.nanoTime();
+		final DataSetInstallationEvent event = this.installAndGetEvent(dataSetName);
+		final long waitedMillis = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+		otherInstance.get(30, TimeUnit.SECONDS);
+		Assertions.assertEquals(DataSetInstallationStatus.INSTALLED, event.status());
+		Assertions.assertTrue(waitedMillis >= (holdMillis / 2), "waited " + waitedMillis + " ms");
+		Assertions.assertTrue(this.testRepository.findById(new DataInstallerTestEntityKey(43, 53)).isPresent());
+	}
+
+	/**
+	 * A data set that fails as a whole (an include cannot be resolved) is reported as failed.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Event: a data set whose includes fail is reported as failed")
+	public void testFailedDataSetEvent() throws Exception {
+		final DataSetInstallationEvent event = this.installAndGetEvent("data-set-8-include-missing.json");
+		Assertions.assertEquals(DataSetInstallationStatus.FAILED, event.status());
+		Assertions.assertTrue(event.objectResults().isEmpty());
+		Assertions.assertTrue(event.message().contains("does not exist"), event.message());
+	}
 }
+

@@ -1,0 +1,10 @@
+{
+	"serviceOperationUrl": "http://localhost:${property:local.server.port}/test/data-installer",
+	"idProperties": ["property1", "property2"],
+	"searchProperties": ["property1", "property2"],
+	"searchOperationPath": "{property1}/{property2}/by-key",
+	"versionProperty": "property1x",
+	"data": [
+		{ "property1": 41, "property2": 51, "property3": "no-version" }
+	]
+}

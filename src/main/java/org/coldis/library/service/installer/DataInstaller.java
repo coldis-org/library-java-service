@@ -2,6 +2,7 @@ package org.coldis.library.service.installer;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.math.BigDecimal;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -23,6 +24,7 @@ import java.util.regex.Pattern;
 
 import org.apache.commons.collections4.CollectionUtils;
 import org.apache.commons.lang3.StringUtils;
+import org.apache.commons.lang3.math.NumberUtils;
 import org.apache.commons.text.StringEscapeUtils;
 import org.coldis.library.model.view.ModelView;
 import org.coldis.library.serialization.ObjectMapperHelper;
@@ -30,10 +32,12 @@ import org.coldis.library.service.client.GenericRestServiceClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.EmbeddedValueResolverAware;
 import org.springframework.core.ParameterizedTypeReference;
@@ -136,6 +140,25 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	 */
 	@Autowired
 	private ObjectMapper objectMapper;
+
+	/**
+	 * Event publisher (data set installation events).
+	 */
+	@Autowired
+	private ApplicationEventPublisher eventPublisher;
+
+	/**
+	 * Lock that keeps instances from installing the same data set at the same time (absent without
+	 * persistence: no lock).
+	 */
+	@Autowired
+	private ObjectProvider<DataInstallerLock> dataInstallerLock;
+
+	/**
+	 * What to do, by default, about other instances installing the same data set.
+	 */
+	@Value("${org.coldis.configuration.data-installer-lock:SKIP}")
+	private DataInstallerLockBehavior defaultLockBehavior;
 
 	/**
 	 * @see org.springframework.context.EmbeddedValueResolverAware#
@@ -381,19 +404,157 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	}
 
 	/**
+	 * Masks the credentials of an object for the installation event.
+	 *
+	 * @param  object The object (may be <code>null</code>).
+	 * @return        The masked object.
+	 */
+	@SuppressWarnings("unchecked")
+	private static Map<String, Object> maskForEvent(
+			final Map<String, Object> object) {
+		return (object == null ? null : (Map<String, Object>) DataInstaller.maskCredentials(object));
+	}
+
+	/**
+	 * Reads a version.
+	 *
+	 * @param  version     The version value.
+	 * @param  description What the value is, for the error message.
+	 * @return             The version.
+	 */
+	private static BigDecimal readVersion(
+			final Object version,
+			final String description) {
+		if (!(version instanceof Number) && !((version instanceof String) && NumberUtils.isCreatable((String) version))) {
+			throw new IllegalArgumentException(description + " must be a number, but is '" + version + "'.");
+		}
+		return new BigDecimal(version.toString());
+	}
+
+	/**
+	 * Decides, by version, whether an existing object is updated.
+	 *
+	 * @param  versionProperty The version property (<code>null</code> when the data set has no versions).
+	 * @param  dataObject      The data object.
+	 * @param  existingObject  The existing object.
+	 * @return                 {@link DataInstallerObjectOutcome#UPDATED} to update it,
+	 *                         {@link DataInstallerObjectOutcome#UNCHANGED} or {@link DataInstallerObjectOutcome#OUTDATED}
+	 *                         to keep it.
+	 */
+	private DataInstallerObjectOutcome decideUpdateByVersion(
+			final String versionProperty,
+			final Map<String, Object> dataObject,
+			final Map<String, Object> existingObject) {
+		DataInstallerObjectOutcome decision = DataInstallerObjectOutcome.UPDATED;
+		if (StringUtils.isNotBlank(versionProperty)) {
+			final BigDecimal dataVersion = DataInstaller.readVersion(dataObject.get(versionProperty), "Version property '" + versionProperty + "'");
+			// An existing object without a version predates versioning: it is updated.
+			final Object existingVersionValue = existingObject.get(versionProperty);
+			if (existingVersionValue != null) {
+				final int comparison = dataVersion.compareTo(DataInstaller.readVersion(existingVersionValue, "Existing version '" + versionProperty + "'"));
+				decision = (comparison > 0 ? DataInstallerObjectOutcome.UPDATED
+						: (comparison == 0 ? DataInstallerObjectOutcome.UNCHANGED : DataInstallerObjectOutcome.OUTDATED));
+			}
+		}
+		return decision;
+	}
+
+	/**
+	 * Installs a data object: creates it if it does not exist, or updates it (unless the data set is create-only
+	 * or its version is not newer).
+	 *
+	 * @param  serviceClient      Service client.
+	 * @param  dataSetMetadata    Data set metadata.
+	 * @param  dataObject         The data object.
+	 * @param  searchOperationUrl Its search operation URL.
+	 * @return                    What was done with it.
+	 */
+	private DataInstallerObjectResult installObject(
+			final GenericRestServiceClient serviceClient,
+			final DataInstallationMetadata dataSetMetadata,
+			final Map<String, Object> dataObject,
+			final String searchOperationUrl) {
+		// Retrieved object.
+		Map<String, Object> existentDataObject = null;
+		// Tries to get existent data.
+		try {
+			existentDataObject = (serviceClient
+					.executeOperation(searchOperationUrl, HttpMethod.GET, null, null, null, new ParameterizedTypeReference<Map<String, Object>>() {})
+					.getBody());
+		}
+		// If the object does not exist.
+		catch (final Exception exception) {
+			// Logs it.
+			DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' does not exist.", exception);
+		}
+		DataInstallerObjectOutcome outcome;
+		String message = null;
+		// If the object does not exist.
+		if (existentDataObject == null) {
+			// Tries to create the object (with a version, when the data set has versions).
+			try {
+				if (StringUtils.isNotBlank(dataSetMetadata.getVersionProperty())) {
+					DataInstaller.readVersion(dataObject.get(dataSetMetadata.getVersionProperty()),
+							"Version property '" + dataSetMetadata.getVersionProperty() + "'");
+				}
+				serviceClient.executeOperation(this.getActualServiceOperationUrl(dataSetMetadata.getServiceOperationUrl()), HttpMethod.POST, null, dataObject, null,
+						new ParameterizedTypeReference<Void>() {});
+				DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' created.");
+				outcome = DataInstallerObjectOutcome.CREATED;
+			}
+			// If the object cannot be created.
+			catch (final Exception exception) {
+				// Logs it.
+				DataInstaller.LOGGER.error("Object '" + this.serializeForLog(dataObject) + "' could not be created.", exception);
+				outcome = DataInstallerObjectOutcome.FAILED;
+				message = exception.getLocalizedMessage();
+			}
+		}
+		// If the data set is create-only, the existing object is kept.
+		else if (dataSetMetadata.getCreateOnly()) {
+			outcome = DataInstallerObjectOutcome.UNCHANGED;
+			message = "The data set is create-only.";
+		}
+		// Otherwise, the object is updated, unless its version says otherwise.
+		else {
+			try {
+				outcome = this.decideUpdateByVersion(dataSetMetadata.getVersionProperty(), dataObject, existentDataObject);
+				if (DataInstallerObjectOutcome.UPDATED.equals(outcome)) {
+					serviceClient.executeOperation(
+							this.getSearchOperationUrl(dataSetMetadata.getServiceOperationUrl(), "", dataSetMetadata.getIdPropertiesStrategy(),
+									dataSetMetadata.getIdProperties(), existentDataObject),
+							HttpMethod.PUT, null, dataObject, null, new ParameterizedTypeReference<Void>() {});
+					DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' updated.");
+				}
+				else {
+					message = (DataInstallerObjectOutcome.UNCHANGED.equals(outcome) ? "The existing object already has this version."
+							: "The existing object has a newer version.");
+					DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' kept: " + message);
+				}
+			}
+			// If the object cannot be updated.
+			catch (final Exception exception) {
+				// Logs it.
+				DataInstaller.LOGGER.error("Object '" + this.serializeForLog(dataObject) + "' could not be updated.", exception);
+				outcome = DataInstallerObjectOutcome.FAILED;
+				message = exception.getLocalizedMessage();
+			}
+		}
+		return new DataInstallerObjectResult(outcome, DataInstaller.maskForEvent(dataObject), DataInstaller.maskForEvent(existentDataObject), message);
+	}
+
+	/**
 	 * Install data set.
 	 *
-	 * @param dataSetName     Data set name.
-	 * @param dataSetMetadata Data set metadata.
+	 * @param  dataSetName     Data set name.
+	 * @param  dataSetMetadata Data set metadata.
+	 * @return                 The installation event.
 	 */
-	private void installDataSet(
+	private DataSetInstallationEvent installDataSet(
 			final String dataSetName,
 			final DataInstallationMetadata dataSetMetadata) {
+		DataSetInstallationEvent installationEvent;
 		try {
-			// Log information.
-			int createdObjects = 0;
-			int updatedObjects = 0;
-			int failedObjects = 0;
 			DataInstaller.LOGGER.info("Installing data for data set '" + dataSetName + "'.");
 			// Gets the service client bean to be used.
 			final GenericRestServiceClient serviceClient = this.getGenericRestServiceClient(dataSetMetadata.getServiceClientBean());
@@ -404,69 +565,76 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 					.map(dataObject -> this.getSearchOperationUrl(dataSetMetadata.getServiceOperationUrl(), dataSetMetadata.getSearchOperationPath(),
 							dataSetMetadata.getSearchPropertiesStrategy(), dataSetMetadata.getSearchProperties(), dataObject))
 					.toList();
-			// For each data object to be installed.
+			// Installs each data object.
+			final List<DataInstallerObjectResult> objectResults = new ArrayList<>();
 			for (int objectIndex = 0; objectIndex < dataObjects.size(); objectIndex++) {
-				final Map<String, Object> dataObject = dataObjects.get(objectIndex);
-				final String searchOperationUrl = searchOperationUrls.get(objectIndex);
-				// Retrieved object.
-				Map<String, Object> existentDataObject = null;
-				// Tries to get existent data.
-				try {
-					existentDataObject = (serviceClient
-							.executeOperation(searchOperationUrl, HttpMethod.GET, null, null, null, new ParameterizedTypeReference<Map<String, Object>>() {})
-							.getBody());
-				}
-				// If the object does not exist.
-				catch (final Exception exception) {
-					// Logs it.
-					DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' does not exist.", exception);
-				}
-				// If the object does not exist.
-				if (existentDataObject == null) {
-					// Tries to create the object.
-					try {
-						serviceClient.executeOperation(this.getActualServiceOperationUrl(dataSetMetadata.getServiceOperationUrl()), HttpMethod.POST, null, dataObject, null,
-								new ParameterizedTypeReference<Void>() {});
-						DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' created.");
-						createdObjects++;
-					}
-					// If the object cannot be created.
-					catch (final Exception exception) {
-						// Logs it.
-						DataInstaller.LOGGER.error("Object '" + this.serializeForLog(dataObject) + "' could not be created.", exception);
-						failedObjects++;
-					}
-				}
-				// If the object does not exist.
-				else {
-					// If data should be updated.
-					if (!dataSetMetadata.getCreateOnly()) {
-						// Tries to update the object.
-						try {
-							serviceClient.executeOperation(
-									this.getSearchOperationUrl(dataSetMetadata.getServiceOperationUrl(), "", dataSetMetadata.getIdPropertiesStrategy(),
-											dataSetMetadata.getIdProperties(), existentDataObject),
-									HttpMethod.PUT, null, dataObject, null, new ParameterizedTypeReference<Void>() {});
-							DataInstaller.LOGGER.debug("Object '" + this.serializeForLog(dataObject) + "' updated.");
-							updatedObjects++;
-						}
-						// If the object cannot be updated.
-						catch (final Exception exception) {
-							// Logs it.
-							DataInstaller.LOGGER.error("Object '" + this.serializeForLog(dataObject) + "' could not be updated.", exception);
-							failedObjects++;
-						}
-					}
-				}
+				objectResults.add(this.installObject(serviceClient, dataSetMetadata, dataObjects.get(objectIndex), searchOperationUrls.get(objectIndex)));
 			}
+			installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.INSTALLED, objectResults, null);
 			// Logs the model data installation.
 			DataInstaller.LOGGER.info("Data installer finished for '" + dataSetName + "' (URL: '" + dataSetMetadata.getServiceOperationUrl() + "') with '"
-					+ createdObjects + "' created, '" + updatedObjects + "' updated and '" + failedObjects + "' objects with errors.");
+					+ installationEvent.count(DataInstallerObjectOutcome.CREATED) + "' created, '" + installationEvent.count(DataInstallerObjectOutcome.UPDATED)
+					+ "' updated, '" + installationEvent.count(DataInstallerObjectOutcome.UNCHANGED) + "' unchanged, '"
+					+ installationEvent.count(DataInstallerObjectOutcome.OUTDATED) + "' outdated and '" + installationEvent.count(DataInstallerObjectOutcome.FAILED)
+					+ "' objects with errors.");
 		}
 		// If the data sets installation fails.
 		catch (final Exception exception) {
 			DataInstaller.LOGGER.error("Data installer finished for '" + dataSetName + "'.", exception);
+			installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage());
 		}
+		return installationEvent;
+	}
+
+	/**
+	 * Publishes a data set installation event. A listener failure is logged and does not affect the
+	 * installation.
+	 *
+	 * @param installationEvent The event.
+	 */
+	private void publishInstallationEvent(
+			final DataSetInstallationEvent installationEvent) {
+		try {
+			this.eventPublisher.publishEvent(installationEvent);
+		}
+		catch (final RuntimeException exception) {
+			DataInstaller.LOGGER.error("A listener of the installation of data set '" + installationEvent.dataSetName() + "' failed.", exception);
+		}
+	}
+
+	/**
+	 * Installs a data set holding its lock (see {@link DataInstallerLockBehavior}), and publishes the
+	 * installation event.
+	 *
+	 * @param dataSetName     Data set name.
+	 * @param dataSetMetadata Data set metadata.
+	 */
+	private void installDataSetLocked(
+			final String dataSetName,
+			final DataInstallationMetadata dataSetMetadata) {
+		final DataInstallerLockBehavior lockBehavior = (dataSetMetadata.getLock() == null ? this.defaultLockBehavior : dataSetMetadata.getLock());
+		final DataInstallerLock lock = this.dataInstallerLock.getIfAvailable();
+		DataSetInstallationEvent installationEvent;
+		// Without a lock.
+		if ((lock == null) || DataInstallerLockBehavior.NONE.equals(lockBehavior)) {
+			installationEvent = this.installDataSet(dataSetName, dataSetMetadata);
+		}
+		// With the lock: skipped (or waited for) when another instance holds it.
+		else {
+			try {
+				installationEvent = lock.runLocked(dataSetName, lockBehavior, () -> this.installDataSet(dataSetName, dataSetMetadata)).orElseGet(() -> {
+					DataInstaller.LOGGER.info("Data set '" + dataSetName + "' skipped: another instance is installing it.");
+					return new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.SKIPPED_LOCKED, List.of(),
+							"Another instance is installing this data set.");
+				});
+			}
+			// If the lock cannot be taken, the data set is not installed.
+			catch (final RuntimeException exception) {
+				DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its lock could not be taken.", exception);
+				installationEvent = new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage());
+			}
+		}
+		this.publishInstallationEvent(installationEvent);
 	}
 
 	/**
@@ -556,6 +724,8 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		// would be worse than installing none of it).
 		catch (final RuntimeException exception) {
 			DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its content could not be parsed or its includes resolved.", exception);
+			this.publishInstallationEvent(
+					new DataSetInstallationEvent(dataSetName, DataSetInstallationStatus.FAILED, List.of(), exception.getLocalizedMessage()));
 		}
 		return resolvedContent;
 	}
@@ -578,13 +748,13 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 
 				@Override
 				public void run() {
-					DataInstaller.this.installDataSet(dataSetName, dataSetMetadata);
+					DataInstaller.this.installDataSetLocked(dataSetName, dataSetMetadata);
 				}
 			}, DataInstaller.THREAD_POOL);
 		}
 		else {
 			// Installs the data set.
-			this.installDataSet(dataSetName, dataSetMetadata);
+			this.installDataSetLocked(dataSetName, dataSetMetadata);
 		}
 	}
 
