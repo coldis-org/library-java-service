@@ -76,6 +76,20 @@ public class ClientIpAddressResolver {
 	private final String clientIpAddressHeaderName;
 
 	/**
+	 * Parses the address ranges of the trusted proxies.
+	 *
+	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
+	 *                                       (blank entries are left out).
+	 * @return                           The parsed ranges.
+	 * @throws IllegalArgumentException  If a range is not valid.
+	 */
+	private static List<IpAddressRange> parseTrustedProxyAddressRanges(
+			final List<String> trustedProxyAddressRanges) {
+		return (trustedProxyAddressRanges == null ? List.of()
+				: trustedProxyAddressRanges.stream().filter(StringUtils::isNotBlank).map(IpAddressRange::parse).toList());
+	}
+
+	/**
 	 * Resolver.
 	 *
 	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
@@ -89,20 +103,6 @@ public class ClientIpAddressResolver {
 		this.trustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
 		this.clientIpAddressHeaderName = (StringUtils.isBlank(clientIpAddressHeaderName) ? ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME
 				: clientIpAddressHeaderName.strip());
-	}
-
-	/**
-	 * Parses the address ranges of the trusted proxies.
-	 *
-	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
-	 *                                       (blank entries are left out).
-	 * @return                           The parsed ranges.
-	 * @throws IllegalArgumentException  If a range is not valid.
-	 */
-	private static List<IpAddressRange> parseTrustedProxyAddressRanges(
-			final List<String> trustedProxyAddressRanges) {
-		return (trustedProxyAddressRanges == null ? List.of()
-				: trustedProxyAddressRanges.stream().filter(StringUtils::isNotBlank).map(IpAddressRange::parse).toList());
 	}
 
 	/**
