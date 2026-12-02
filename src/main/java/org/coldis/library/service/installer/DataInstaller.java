@@ -680,11 +680,11 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 		}
 		// With the locks.
 		else {
-			final AtomicReference<DataSetInstallationEvent> installed = new AtomicReference<>();
+			final AtomicReference<DataSetInstallationEvent> lockedInstallationEvent = new AtomicReference<>();
 			try {
 				final DataInstallerLockResult<DataSetInstallationEvent> lockResult = lock.runLocked(dataSetName, contentHash, lockBehavior, waitIfBusy, () -> {
-					installed.set(this.installDataSet(dataSetName, contentHash, dataSetMetadata));
-					return installed.get();
+					lockedInstallationEvent.set(this.installDataSet(dataSetName, contentHash, dataSetMetadata));
+					return lockedInstallationEvent.get();
 				});
 				installationEvent = switch (lockResult.outcome()) {
 					case RAN -> lockResult.value();
@@ -699,14 +699,14 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 			// The lock failed: before the installation (nothing installed), or after it (when committing the lock
 			// transaction: the objects were installed, and their outcomes are kept).
 			catch (final RuntimeException exception) {
-				if (installed.get() == null) {
+				if (lockedInstallationEvent.get() == null) {
 					DataInstaller.LOGGER.error("Data set '" + dataSetName + "' not installed: its lock could not be taken.", exception);
 					installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, DataSetInstallationStatus.FAILED, List.of(),
 							exception.getLocalizedMessage());
 				}
 				else {
 					DataInstaller.LOGGER.error("Data set '" + dataSetName + "' installed, but its lock could not be released.", exception);
-					installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, installed.get().status(), installed.get().objectResults(),
+					installationEvent = new DataSetInstallationEvent(dataSetName, contentHash, lockedInstallationEvent.get().status(), lockedInstallationEvent.get().objectResults(),
 							"Installed, but the lock could not be released: " + exception.getLocalizedMessage());
 				}
 			}
@@ -893,11 +893,10 @@ public class DataInstaller implements ApplicationListener<ApplicationReadyEvent>
 	 * Processes and installs a single data set resource. A data set that cannot be read (its text, placeholders,
 	 * includes or metadata) is not installed and is reported as failed; the other data sets are still installed.
 	 *
-	 * @param  dataSet   The resource to install.
-	 * @throws Exception If the data set file cannot be read.
+	 * @param dataSet The resource to install.
 	 */
 	private void installResource(
-			final Resource dataSet) throws Exception {
+			final Resource dataSet) {
 		final String dataSetName = dataSet.getFilename();
 		// If the data should be ignored.
 		if (CollectionUtils.isNotEmpty(this.ignoreData)

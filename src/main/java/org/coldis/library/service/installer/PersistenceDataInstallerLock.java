@@ -77,13 +77,13 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 	}
 
 	/**
-	 * Takes one lock key.
+	 * Takes (or waits for) one lock key.
 	 *
 	 * @param  behavior The lock behavior (skip or wait).
 	 * @param  key      The key.
 	 * @return          Whether the lock was taken.
 	 */
-	private boolean lock(
+	private boolean lockKey(
 			final LockBehavior behavior,
 			final String key) {
 		try {
@@ -105,7 +105,7 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 	private DataInstallerLockOutcome lockDataSet(
 			final String dataSetKey,
 			final boolean waitIfBusy) {
-		return this.lock(waitIfBusy ? LockBehavior.WAIT_AND_LOCK : LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN
+		return this.lockKey(waitIfBusy ? LockBehavior.WAIT_AND_LOCK : LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN
 				: DataInstallerLockOutcome.BUSY;
 	}
 
@@ -119,7 +119,7 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 	 * @param  waitIfBusy  Whether to wait when the behavior says to wait.
 	 * @return             What came of it.
 	 */
-	private DataInstallerLockOutcome lock(
+	private DataInstallerLockOutcome acquireLocks(
 			final String dataSetName,
 			final String contentHash,
 			final DataInstallerLockBehavior behavior,
@@ -127,11 +127,11 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 		final String dataSetKey = PersistenceDataInstallerLock.getDataSetLockKey(this.applicationName, dataSetName);
 		return switch (behavior) {
 			case NONE -> DataInstallerLockOutcome.RAN;
-			case SKIP -> this.lock(LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN : DataInstallerLockOutcome.SKIPPED;
+			case SKIP -> this.lockKey(LockBehavior.LOCK_SKIP, dataSetKey) ? DataInstallerLockOutcome.RAN : DataInstallerLockOutcome.SKIPPED;
 			case WAIT -> this.lockDataSet(dataSetKey, waitIfBusy);
 			// The same content being installed elsewhere: skip. Other content: wait for it (or report it busy).
 			case SKIP_SAME_CONTENT ->
-				this.lock(LockBehavior.LOCK_SKIP, PersistenceDataInstallerLock.getContentLockKey(this.applicationName, dataSetName, contentHash))
+				this.lockKey(LockBehavior.LOCK_SKIP, PersistenceDataInstallerLock.getContentLockKey(this.applicationName, dataSetName, contentHash))
 						? this.lockDataSet(dataSetKey, waitIfBusy)
 						: DataInstallerLockOutcome.SKIPPED;
 		};
@@ -151,7 +151,7 @@ public class PersistenceDataInstallerLock implements DataInstallerLock {
 			final DataInstallerLockBehavior behavior,
 			final boolean waitIfBusy,
 			final Supplier<ResultType> installation) {
-		final DataInstallerLockOutcome outcome = this.lock(dataSetName, contentHash, behavior, waitIfBusy);
+		final DataInstallerLockOutcome outcome = this.acquireLocks(dataSetName, contentHash, behavior, waitIfBusy);
 		return new DataInstallerLockResult<>(outcome, DataInstallerLockOutcome.RAN.equals(outcome)
 				? Objects.requireNonNull(installation.get(), "The installation of data set '" + dataSetName + "' returned nothing.")
 				: null);

@@ -25,7 +25,10 @@ default behaviour, the hash of its resolved content).
   elsewhere is skipped, and a data set busy with other content is handed to the installer's pool
   (`org.coldis.library.spring.data-installer.thread.pool.*`), which waits for it and publishes its
   event later. Uncontended synchronous data sets are installed before startup ends, as before.
-  Asynchronous data sets already run on that pool, and wait there.
+  Asynchronous data sets already run on that pool, and wait there. So, with the lock on, a
+  synchronous data set is no longer guaranteed to be installed before the instance is ready (`WAIT`
+  also waits in the background): a data set whose content the code needs before serving its first
+  request should use `"lockBehavior": "NONE"`.
 - **Trade-off of skipping the same content:** an instance that skipped does not retry if the other
   one fails some objects (a downstream service not ready yet, for example); the data set stays as
   that instance left it until the next installation. For data sets whose content customers depend

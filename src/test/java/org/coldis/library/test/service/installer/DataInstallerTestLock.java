@@ -7,38 +7,69 @@ import org.coldis.library.service.installer.DataInstallerLockBehavior;
 import org.coldis.library.service.installer.DataInstallerLockResult;
 
 /**
- * Data installer lock for tests: the real lock, which can be made to fail.
+ * Data installer lock for tests: the real (auto-configured) lock, which can be made to fail.
  */
 public class DataInstallerTestLock implements DataInstallerLock {
 
 	/**
-	 * Whether taking the lock fails.
+	 * How the lock fails.
 	 */
-	private static volatile boolean failing;
+	public enum Failure {
+
+		/**
+		 * It does not fail.
+		 */
+		NONE,
+
+		/**
+		 * It fails before running the installation (as if it could not be taken).
+		 */
+		BEFORE_INSTALLATION,
+
+		/**
+		 * It fails after running the installation (as if the lock transaction could not be committed).
+		 */
+		AFTER_INSTALLATION
+
+	}
+
+	/**
+	 * How the lock fails.
+	 */
+	private static volatile Failure failure = Failure.NONE;
 
 	/**
 	 * The real lock.
 	 */
-	private final DataInstallerLock lock;
+	private final DataInstallerLock delegate;
 
 	/**
 	 * Constructor.
 	 *
-	 * @param lock The real lock.
+	 * @param delegate The real lock.
 	 */
-	public DataInstallerTestLock(final DataInstallerLock lock) {
+	public DataInstallerTestLock(final DataInstallerLock delegate) {
 		super();
-		this.lock = lock;
+		this.delegate = delegate;
 	}
 
 	/**
-	 * Sets whether taking the lock fails.
+	 * Sets how the lock fails.
 	 *
-	 * @param failing Whether it fails.
+	 * @param failure How it fails.
 	 */
-	public static void setFailing(
-			final boolean failing) {
-		DataInstallerTestLock.failing = failing;
+	public static void setFailure(
+			final Failure failure) {
+		DataInstallerTestLock.failure = failure;
+	}
+
+	/**
+	 * Gets the real lock.
+	 *
+	 * @return The real lock.
+	 */
+	public DataInstallerLock getDelegate() {
+		return this.delegate;
 	}
 
 	/**
@@ -51,10 +82,15 @@ public class DataInstallerTestLock implements DataInstallerLock {
 			final DataInstallerLockBehavior behavior,
 			final boolean waitIfBusy,
 			final Supplier<ResultType> installation) {
-		if (DataInstallerTestLock.failing) {
+		final Failure currentFailure = DataInstallerTestLock.failure;
+		if (Failure.BEFORE_INSTALLATION.equals(currentFailure)) {
 			throw new IllegalStateException("Lock failure (test).");
 		}
-		return this.lock.runLocked(dataSetName, contentHash, behavior, waitIfBusy, installation);
+		final DataInstallerLockResult<ResultType> result = this.delegate.runLocked(dataSetName, contentHash, behavior, waitIfBusy, installation);
+		if (Failure.AFTER_INSTALLATION.equals(currentFailure)) {
+			throw new IllegalStateException("Lock commit failure (test).");
+		}
+		return result;
 	}
 
 }
