@@ -11,7 +11,8 @@ than a queue nobody consumes.
 
 The bulkhead is on by default: without any property, every listener container
 shares one group limited to 4 handlers per CPU (see
-[Settings](#settings)). Set `enabled=false` to keep the listener path exactly
+[Settings](#settings)), lowered while the container's CPU is throttled and
+JMS uses its limit (see [Dynamic limit](#dynamic-limit)). Set `enabled=false` to keep the listener path exactly
 as before. The listener executor is unbounded by default either way, so on
 upgrade a service's concurrent handlers are bounded by the bulkhead instead
 of the old thread cap; set `max-in-flight` or the multiplier if the default
@@ -41,7 +42,13 @@ settings configure the group named `default`.
 | `reserved.<name>.destinations` | — | Comma-separated listener destinations (as in `@JmsListener(destination)`, resolved; a fully qualified `address::queue` also matches its queue name). |
 | `reserved.<name>.factories` | — | Comma-separated container factory bean names. A destination match wins over a factory match. |
 | `groups.<group>.factories` | — | Container factory bean names whose listeners use this group instead of `default`. |
-| `groups.<group>.max-in-flight`, `.max-in-flight-cpu-multiplier`, `.max-wait`, `.max-wait-deliveries`, `.reserved.*` | as above | The same settings for a group. Nothing is inherited from `default`. |
+| `dynamic.enabled` | `true` | The limit follows the CPU throttling (see [Dynamic limit](#dynamic-limit)). Applies only without `max-in-flight`. Read every window: `false` restores the static limit at once. |
+| `dynamic.min-in-flight-cpu-multiplier` | `1` | Lowest dynamic limit per CPU (never below the reserved permits plus one). |
+| `dynamic.max-in-flight-cpu-multiplier` | unset | Highest dynamic limit per CPU. Unset: the static limit (`max-in-flight-cpu-multiplier` or its default), so the dynamic limit never runs more handlers than before. Set it above the static multiplier to let unthrottled services with waiting consumers go higher. |
+| `dynamic.throttled-ratio` | `0.1` | Share of the window's CFS periods throttled from which the window counts as throttled. |
+| `dynamic.decrease-factor` | `0.75` | Factor a throttled, busy window multiplies the limit by (at least 1 less). |
+| `dynamic.window` | `5s` | Window over which throttling and demand are measured before the limit changes. |
+| `groups.<group>.max-in-flight`, `.max-in-flight-cpu-multiplier`, `.max-wait`, `.max-wait-deliveries`, `.reserved.*`, `.dynamic.*` | as above | The same settings for a group. Nothing is inherited from `default`. |
 
 The listener executor is **unbounded by default**, with or without the
 bulkhead: the bulkhead, not the thread count, is the concurrency limit. A
@@ -56,7 +63,11 @@ bulkhead is enabled and: a group's reserved permits leave no shared permit
 (`sum(reserved) >= max-in-flight`, or reservations on a group whose multiplier is 0); a
 destination or factory is in two reservations of a group; a factory is in two
 groups; `permits < 1`; `max-wait-deliveries < 1`; `max-wait` is negative;
-`groups.default` is used; or the top-level `factories` is set.
+`groups.default` is used; the top-level `factories` is set; or, with
+`dynamic.enabled`, `dynamic.min-in-flight-cpu-multiplier` is not positive,
+`dynamic.max-in-flight-cpu-multiplier` is below it, `dynamic.throttled-ratio`
+is not in (0, 1], `dynamic.decrease-factor` is not in (0, 1) or `dynamic.window`
+is not positive.
 
 ### Group of a listener
 
@@ -73,6 +84,47 @@ factory name: they use `default`, without reservations by factory. Their
 containers have **no gate**: their consumers receive and then wait for a permit
 holding the message, as before the gate. A group set on a factory but missing
 from the properties is not limited (WARN).
+
+### Dynamic limit
+
+Without `max-in-flight`, a group's limit follows the CPU throttling of the
+process's cgroup (`cpu.stat`: cgroup v2 at `/sys/fs/cgroup`, else v1 under
+`cpu` or `cpu,cpuacct`). It starts at the static limit (the multiplier, 4 per
+CPU by default). A background thread (`jms-listener-bulkhead-dynamic-limit`)
+records each second whether the group used its limit (handlers at the limit,
+or consumers waiting) and whether consumers waited, and at the end of each
+`window` compares the share of the window's CFS periods that were throttled
+with `throttled-ratio`:
+
+| Window | Limit |
+|---|---|
+| Throttled, and JMS used its limit | × `decrease-factor` (at least 1 less), not below the minimum |
+| Throttled, JMS did not use its limit | Kept: the CPU goes to other work (requests, batches), and lowering JMS would not relieve it |
+| Not throttled, consumers waited | + √limit, up to the maximum |
+| Not throttled, nobody waited | Kept |
+| No data (no cgroup quota, an idle cgroup, the first window) | Kept |
+
+The minimum is `min-in-flight-cpu-multiplier` per CPU (1) and never below the
+reserved permits plus one; the maximum is `max-in-flight-cpu-multiplier` per
+CPU, by default the static limit. With the defaults the limit therefore only
+goes **down** from today's limit while the CPU is throttled, and back up to it
+once it is not: it never allows more handlers than the static limit unless
+the maximum is raised. A lowered limit applies as handlers finish (handlers in
+flight are not interrupted); a raised one is seen by waiters within 250 ms.
+
+With the 5 s window and a factor of 0.75, a group falls from 4 to 1 handler
+per CPU in about 25 s of throttling, and climbs back in about as long.
+
+An explicit `max-in-flight` (also set live) fixes the limit; removing it
+restarts the dynamic limit from the static one. Throttling is shared by the
+whole process: every limited group reads the same counters and adapts on its
+own. Without a CPU quota there is no throttling and the limit stays at the
+static one.
+
+The limit is a CPU bulkhead, not a database one: handlers that wait on the
+database use little CPU. Keep `max-in-flight` (fixed) or a lower
+`dynamic.max-in-flight-cpu-multiplier` where the database pool is the scarce
+resource.
 
 ### Changing the limit at runtime
 
@@ -227,13 +279,14 @@ Registered when a `MeterRegistry` bean exists, for limited groups only.
 | `jms.listener.bulkhead.in.flight` | gauge | `group` | Permits in use (handlers, plus consumers that took their permit at the gate and are receiving). |
 | `jms.listener.bulkhead.waiting` | gauge | `group` | Consumers waiting: at the gate before they receive, plus those holding a received message. |
 | `jms.listener.bulkhead.waiting.with.message` | gauge | `group` | Of those, consumers holding a received message while they wait for a permit (the race after the gate, or containers without the gate). Each holds a broker delivery. |
-| `jms.listener.bulkhead.max.in.flight` | gauge | `group` | Current limit. |
+| `jms.listener.bulkhead.max.in.flight` | gauge | `group` | Current limit (dynamic or static). |
+| `jms.listener.bulkhead.cpu.throttled.ratio` | gauge | `group` | Share of the CFS periods of the last window that were throttled (NaN while unknown: no quota, idle, or the limit is not dynamic). |
 | `jms.listener.bulkhead.reserved.in.flight` | gauge | `group`, `reservation` | Running handlers of the reservation's listeners (may exceed its permits: the rest use shared permits). |
 | `jms.listener.bulkhead.reserved.permits` | gauge | `group`, `reservation` | Reserved permits. |
 | `jms.listener.bulkhead.wait` | timer | `group`, `destination` | Wait of every handled message: at the gate before the receive that got it, plus holding it for a permit (0 when both were immediate): count = handled messages, total = time waited. |
 | `jms.listener.bulkhead.wait.aborted` | counter | `group`, `destination`, `reason` = `timeout`, `stopped` or `interrupted` | Waits holding a message that ended without a permit (the message was rolled back). A gate wait that ends on a stop or shutdown is not counted: nothing was received. |
 
-Series: 4 per group, 2 per reservation, one timer per listener destination,
+Series: 5 per group, 2 per reservation, one timer per listener destination,
 and one counter per destination and reason that occurred. No histogram by
 default; add `management.metrics.distribution.*` for
 `jms.listener.bulkhead.wait` if percentiles are needed.
@@ -330,7 +383,10 @@ threads busy queues wait behind them.
 - `JmsListenerBulkheadAdmission`: one pass through the gate, with or without
   the permit.
 - `JmsListenerBulkheadRegistry`: validation, group and reservation resolution,
-  one bulkhead per limited group, gauges.
+  one bulkhead per limited group, gauges, the dynamic limit updater thread.
+- `JmsListenerBulkheadDynamicLimit`: the limit of a group (the supplier the
+  bulkhead reads), recomputed each window from the CPU throttling
+  (`CpuThrottlingReader`, `service/cpu`).
 - `JmsListenerBulkheadBinding`: what one listener uses (bulkhead, reservation,
   destination, wait timer and aborted counters).
 - `ExtendedMessageListenerContainer`: a `DefaultMessageListenerContainer`

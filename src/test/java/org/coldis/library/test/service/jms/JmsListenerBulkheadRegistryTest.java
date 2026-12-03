@@ -1,14 +1,26 @@
 package org.coldis.library.test.service.jms;
 
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.service.jms.JmsListenerBulkhead;
 import org.coldis.library.service.jms.JmsListenerBulkheadBinding;
 import org.coldis.library.service.jms.JmsListenerBulkheadGroupProperties;
+import org.coldis.library.service.jms.JmsListenerBulkheadPermit;
 import org.coldis.library.service.jms.JmsListenerBulkheadProperties;
 import org.coldis.library.service.jms.JmsListenerBulkheadRegistry;
 import org.coldis.library.thread.CpuLimits;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.annotation.Bean;
@@ -309,6 +321,77 @@ public class JmsListenerBulkheadRegistryTest {
 					Assertions.assertEquals(7D, JmsListenerBulkheadRegistryTest.gauge(context.getBean(MeterRegistry.class),
 							JmsListenerBulkheadRegistry.MAX_IN_FLIGHT_METRIC, JmsListenerBulkheadProperties.DEFAULT_GROUP));
 				});
+	}
+
+
+	/**
+	 * Tests that invalid dynamic limit settings fail the startup, naming the
+	 * property, and are ignored when the dynamic limit is disabled.
+	 */
+	@Test
+	@DisplayName("Invalid dynamic limit settings fail the startup")
+	public void testInvalidDynamicSettings() {
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.min-in-flight-cpu-multiplier",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.min-in-flight-cpu-multiplier=0");
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.max-in-flight-cpu-multiplier",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.min-in-flight-cpu-multiplier=2",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.max-in-flight-cpu-multiplier=1");
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "groups.low.dynamic.throttled-ratio",
+				JmsListenerBulkheadRegistryTest.PREFIX + "groups.low.dynamic.throttled-ratio=0");
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.decrease-factor",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.decrease-factor=1");
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.window", JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.window=0s");
+		this.contextRunner.withPropertyValues(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.enabled=false",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.decrease-factor=1").run(context -> Assertions.assertNull(context.getStartupFailure()));
+	}
+
+	/**
+	 * Tests that the registry's updater lowers the default group's limit while
+	 * its cgroup is throttled and its handlers use the limit, and publishes the
+	 * throttled share.
+	 *
+	 * @param  cgroupRoot Cgroup root.
+	 * @throws Exception  If the test fails.
+	 */
+	@Test
+	@DisplayName("The updater lowers the limit while the cgroup is throttled")
+	public void testDynamicLimitUpdater(
+			@TempDir
+			final Path cgroupRoot) throws Exception {
+		final JmsListenerBulkheadProperties properties = new JmsListenerBulkheadProperties();
+		properties.getDynamic().setWindow(Duration.ofMillis(50));
+		final MeterRegistry meterRegistry = new SimpleMeterRegistry();
+		final StaticListableBeanFactory beanFactory = new StaticListableBeanFactory(Map.of("meterRegistry", meterRegistry));
+		final JmsListenerBulkheadRegistry registry = new JmsListenerBulkheadRegistry(properties, beanFactory.getBeanProvider(MeterRegistry.class),
+				new CpuThrottlingReader(cgroupRoot), System::nanoTime, Duration.ofMillis(10));
+		final List<JmsListenerBulkheadPermit> permits = new ArrayList<>();
+		try {
+			final JmsListenerBulkhead bulkhead = registry.getBulkhead(JmsListenerBulkheadProperties.DEFAULT_GROUP);
+			final int staticLimit = properties.getActualMaxInFlight();
+			for (int permit = 0; permit < staticLimit; permit++) {
+				permits.add(bulkhead.acquire(null, "queue", Duration.ofMillis(10), () -> false));
+			}
+			final long deadlineNanos = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+			long periods = 0L;
+			boolean isLowered = false;
+			while (!isLowered && ((System.nanoTime() - deadlineNanos) < 0)) {
+				periods += 10L;
+				Files.writeString(cgroupRoot.resolve("cpu.stat"), "nr_periods " + periods + "\nnr_throttled " + periods + "\n", StandardCharsets.UTF_8);
+				Thread.sleep(20);
+				isLowered = (bulkhead.getMaxInFlight() < staticLimit);
+			}
+			Assertions.assertTrue(isLowered);
+			Assertions.assertEquals(bulkhead.getMaxInFlight(),
+					JmsListenerBulkheadRegistryTest.gauge(meterRegistry, JmsListenerBulkheadRegistry.MAX_IN_FLIGHT_METRIC, JmsListenerBulkheadProperties.DEFAULT_GROUP));
+			Assertions.assertEquals(1D, JmsListenerBulkheadRegistryTest.gauge(meterRegistry, JmsListenerBulkheadRegistry.CPU_THROTTLED_RATIO_METRIC,
+					JmsListenerBulkheadProperties.DEFAULT_GROUP), 0.0001D);
+		}
+		finally {
+			for (final JmsListenerBulkheadPermit permit : permits) {
+				permit.close();
+			}
+			registry.destroy();
+		}
 	}
 
 }

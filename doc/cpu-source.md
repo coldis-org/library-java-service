@@ -24,7 +24,16 @@ CPUs reports 3 processors), which is why the quota itself is read. The count is 
 `resolve(absolute, ratio, defaultRatio)` resolves, first match: the explicit absolute value, the
 explicit ratio, the default ratio; a ratio of 0 means no limit.
 
-Used by: the [listener bulkhead](jms-listener-bulkhead.md) (`max-in-flight-cpu-multiplier`) and the
+Used by: the [listener bulkhead](jms-listener-bulkhead.md) (`max-in-flight-cpu-multiplier` and the
+dynamic limit's `dynamic.*-in-flight-cpu-multiplier`) and the
 Artemis remoting threads ([JMS threads](jms-threads.md)). Follow-up: the bounded listener pool, the
 Artemis global executors (`DynamicThreadPoolFactory` multipliers) and the HTTP threads could use it;
 they still multiply `availableProcessors()`.
+
+## Throttling
+
+`CpuThrottlingReader` (`service/cpu`) reads the cgroup's cumulative CFS counters (`nr_periods`,
+`nr_throttled` from `cpu.stat`: v2 at the root, else v1 under `cpu` or `cpu,cpuacct`); the share of
+throttled periods of a window is the ratio of their increases. Used by the listener bulkhead's
+[dynamic limit](jms-listener-bulkhead.md#dynamic-limit). Without a quota the counters do not grow and
+there is no signal.
