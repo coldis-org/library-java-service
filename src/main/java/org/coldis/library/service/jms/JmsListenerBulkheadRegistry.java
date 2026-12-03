@@ -195,7 +195,7 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 */
 	@Autowired
 	public JmsListenerBulkheadRegistry(final JmsListenerBulkheadProperties properties, final ObjectProvider<MeterRegistry> meterRegistryProvider) {
-		this(properties, meterRegistryProvider, CpuThrottlingReader.getDefault(), System::nanoTime, JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
+		this(properties, meterRegistryProvider, new CpuThrottlingReader(CpuLimits.CGROUP_ROOT), System::nanoTime, JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
 	}
 
 	/**

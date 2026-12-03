@@ -69,11 +69,6 @@ public class CpuThrottlingReader {
 	}
 
 	/**
-	 * Process-wide instance (the {@link CpuLimits#CGROUP_ROOT} root).
-	 */
-	private static final CpuThrottlingReader DEFAULT = new CpuThrottlingReader(CpuLimits.CGROUP_ROOT);
-
-	/**
 	 * Cgroup root.
 	 */
 	private final Path cgroupRoot;
@@ -81,19 +76,10 @@ public class CpuThrottlingReader {
 	/**
 	 * Constructor.
 	 *
-	 * @param cgroupRoot Cgroup root.
+	 * @param cgroupRoot Cgroup root (in production {@link CpuLimits#CGROUP_ROOT}).
 	 */
 	public CpuThrottlingReader(final Path cgroupRoot) {
 		this.cgroupRoot = Objects.requireNonNull(cgroupRoot);
-	}
-
-	/**
-	 * Gets the process-wide instance.
-	 *
-	 * @return The process-wide instance.
-	 */
-	public static CpuThrottlingReader getDefault() {
-		return CpuThrottlingReader.DEFAULT;
 	}
 
 	/**

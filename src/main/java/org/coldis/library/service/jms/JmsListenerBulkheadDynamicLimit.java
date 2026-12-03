@@ -253,12 +253,11 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 			}
 		}
 		else {
+			// Restarts from the static limit, with a first window without data.
 			this.dynamicMaxInFlight = 0;
 			this.lastThrottledRatio = null;
 			this.windowStartCounters = null;
 			this.isWindowStarted = false;
-			this.isBusy = false;
-			this.hasDemand = false;
 		}
 	}
 
