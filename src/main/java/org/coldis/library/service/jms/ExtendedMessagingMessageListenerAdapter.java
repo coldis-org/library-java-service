@@ -296,13 +296,15 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	 *
 	 * @param  message Message.
 	 * @return         The destination address, or "unknown" when it cannot be
-	 *                 read.
+	 *                 read (also when the message has no Artemis destination).
 	 */
 	private String getMetricDestination(
 			final Message message) {
 		String destination = "unknown";
 		try {
-			destination = Objects.toString(((ActiveMQDestination) message.getJMSDestination()).getAddress(), destination);
+			if (message.getJMSDestination() instanceof final ActiveMQDestination messageDestination) {
+				destination = Objects.toString(messageDestination.getAddress(), destination);
+			}
 		}
 		catch (final JMSException exception) {
 			ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Measured message destination could not be read.", exception);

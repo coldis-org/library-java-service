@@ -182,6 +182,16 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 	}
 
 	/**
+	 * Gets the async hops summary total of the original queue.
+	 *
+	 * @return The sum of the recorded hops.
+	 */
+	private Double getAsyncHopsTotal() {
+		final DistributionSummary asyncHopsSummary = this.getAsyncHopsSummary();
+		return (asyncHopsSummary == null ? 0D : asyncHopsSummary.totalAmount());
+	}
+
+	/**
 	 * Gets the async hops exceeded count of the original queue.
 	 *
 	 * @return The exceeded messages count.
@@ -257,6 +267,7 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 		AsyncHopsExceededRetryTestListener.reset(testIdentifier);
 		final Long maximumAsyncHops = this.jmsConverterProperties.getMaximumAsyncHops();
 		final Long asyncHopsCountBefore = this.getAsyncHopsCount();
+		final Double asyncHopsTotalBefore = this.getAsyncHopsTotal();
 		final Long asyncHopsExceededCountBefore = this.getAsyncHopsExceededCount();
 
 		// Sends two messages over the limit and one under it.
@@ -270,6 +281,7 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 		this.assertCountSettles(this::getAsyncHopsExceededCount, asyncHopsExceededCountBefore + 2);
 		this.assertCountSettles(this::getAsyncHopsCount, asyncHopsCountBefore + 3);
 		Assertions.assertEquals(2, this.countInExceededQueue(testIdentifier));
+		Assertions.assertEquals(asyncHopsTotalBefore + (maximumAsyncHops + 1) + (maximumAsyncHops + 2) + 3, this.getAsyncHopsTotal());
 		Assertions.assertTrue(this.getAsyncHopsSummary().max() >= (maximumAsyncHops + 2));
 
 		// Cleans the exceeded queue up.
