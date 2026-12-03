@@ -284,15 +284,6 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 	}
 
 	/**
-	 * Gets the group.
-	 *
-	 * @return The group.
-	 */
-	public String getGroup() {
-		return this.group;
-	}
-
-	/**
 	 * Gets the share of the CPU quota periods of the last window in which the
 	 * process was throttled.
 	 *

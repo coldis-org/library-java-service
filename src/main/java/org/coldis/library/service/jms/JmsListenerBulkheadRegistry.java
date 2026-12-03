@@ -264,12 +264,10 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 		final String dynamicPrefix = JmsListenerBulkheadRegistry.getGroupPrefix(group) + ".dynamic";
 		final JmsListenerBulkheadDynamicProperties dynamic = groupProperties.getDynamic();
 		if (dynamic.getEnabled()) {
-			final double minimumMultiplier = dynamic.getMinInFlightCpuMultiplier();
-			final Double maximumMultiplier = dynamic.getMaxInFlightCpuMultiplier();
-			JmsListenerBulkheadRegistry.require(Double.isFinite(minimumMultiplier) && (minimumMultiplier > 0),
+			JmsListenerBulkheadRegistry.require(Double.isFinite(dynamic.getMinInFlightCpuMultiplier()) && (dynamic.getMinInFlightCpuMultiplier() > 0),
 					dynamicPrefix + ".min-in-flight-cpu-multiplier must be positive.");
-			JmsListenerBulkheadRegistry.require((maximumMultiplier == null) || (Double.isFinite(maximumMultiplier) && (maximumMultiplier >= minimumMultiplier)),
-					dynamicPrefix + ".max-in-flight-cpu-multiplier must be at least " + dynamicPrefix + ".min-in-flight-cpu-multiplier.");
+			JmsListenerBulkheadRegistry.require((dynamic.getMaxInFlightCpuMultiplier() == null) || (Double.isFinite(dynamic.getMaxInFlightCpuMultiplier())
+					&& (dynamic.getMaxInFlightCpuMultiplier() >= dynamic.getMinInFlightCpuMultiplier())), dynamicPrefix + ".max-in-flight-cpu-multiplier must be at least " + dynamicPrefix + ".min-in-flight-cpu-multiplier.");
 			JmsListenerBulkheadRegistry.require((dynamic.getThrottledRatio() > 0) && (dynamic.getThrottledRatio() <= 1),
 					dynamicPrefix + ".throttled-ratio must be above 0 and at most 1.");
 			JmsListenerBulkheadRegistry.require((dynamic.getDecreaseFactor() > 0) && (dynamic.getDecreaseFactor() < 1),
@@ -413,16 +411,16 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 * group is logged and leaves its limit as it was; the others still update.
 	 */
 	private void updateDynamicLimits() {
-		for (final JmsListenerBulkheadDynamicLimit dynamicLimit : this.dynamicLimits.values()) {
-			final JmsListenerBulkhead bulkhead = this.bulkheads.get(dynamicLimit.getGroup());
+		for (final Map.Entry<String, JmsListenerBulkheadDynamicLimit> dynamicLimit : this.dynamicLimits.entrySet()) {
+			final JmsListenerBulkhead bulkhead = this.bulkheads.get(dynamicLimit.getKey());
 			try {
 				if (bulkhead != null) {
-					dynamicLimit.update(bulkhead.getInFlight(), bulkhead.getWaiting());
+					dynamicLimit.getValue().update(bulkhead.getInFlight(), bulkhead.getWaiting());
 				}
 			}
 			catch (final RuntimeException exception) {
 				JmsListenerBulkheadRegistry.LOGGER.warn("Could not update the dynamic limit of JMS listener bulkhead group '{}': its limit is kept.",
-						dynamicLimit.getGroup(), exception);
+						dynamicLimit.getKey(), exception);
 			}
 		}
 	}
