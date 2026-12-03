@@ -181,11 +181,23 @@ public class JmsListenerBulkheadDynamicLimitTest {
 	public void testOncePerWindow() throws IOException {
 		final JmsListenerBulkheadDynamicLimit dynamicLimit = this.createDynamicLimit();
 		dynamicLimit.update(0, 0);
+		// Throttled and busy in the middle of the window: no change yet.
+		this.periods += 50L;
+		this.throttledPeriods += 50L;
+		this.writeStatistics(this.cgroupRoot, "nr_periods");
 		dynamicLimit.update(this.staticLimit, 0);
 		Assertions.assertEquals(this.staticLimit, dynamicLimit.getAsInt());
+		// At the end of the window, the busy call earlier in it counts.
 		this.passWindow(50L, 50L);
 		dynamicLimit.update(0, 0);
-		Assertions.assertTrue(dynamicLimit.getAsInt() < this.staticLimit);
+		final int loweredLimit = dynamicLimit.getAsInt();
+		Assertions.assertTrue(loweredLimit < this.staticLimit);
+		// Throttled and busy again within the new window: lowered only once.
+		this.periods += 50L;
+		this.throttledPeriods += 50L;
+		this.writeStatistics(this.cgroupRoot, "nr_periods");
+		dynamicLimit.update(loweredLimit, 1);
+		Assertions.assertEquals(loweredLimit, dynamicLimit.getAsInt());
 	}
 
 	/**

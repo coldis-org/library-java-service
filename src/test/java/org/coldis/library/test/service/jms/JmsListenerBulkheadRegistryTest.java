@@ -348,6 +348,10 @@ public class JmsListenerBulkheadRegistryTest {
 		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.window", JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.window=0s");
 		this.contextRunner.withPropertyValues(JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.enabled=false",
 				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.decrease-factor=1").run(context -> Assertions.assertNull(context.getStartupFailure()));
+		// Groups inherit nothing: the top-level switch does not turn off a group's
+		// dynamic limit, so its settings are still validated.
+		this.assertInvalid(JmsListenerBulkheadRegistryTest.PREFIX + "groups.low.dynamic.decrease-factor",
+				JmsListenerBulkheadRegistryTest.PREFIX + "dynamic.enabled=false", JmsListenerBulkheadRegistryTest.PREFIX + "groups.low.dynamic.decrease-factor=1");
 	}
 
 	/**

@@ -411,16 +411,17 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 * group is logged and leaves its limit as it was; the others still update.
 	 */
 	private void updateDynamicLimits() {
-		for (final Map.Entry<String, JmsListenerBulkheadDynamicLimit> dynamicLimit : this.dynamicLimits.entrySet()) {
-			final JmsListenerBulkhead bulkhead = this.bulkheads.get(dynamicLimit.getKey());
+		for (final Map.Entry<String, JmsListenerBulkheadDynamicLimit> groupDynamicLimit : this.dynamicLimits.entrySet()) {
+			final String group = groupDynamicLimit.getKey();
+			final JmsListenerBulkhead bulkhead = this.bulkheads.get(group);
 			try {
 				if (bulkhead != null) {
-					dynamicLimit.getValue().update(bulkhead.getInFlight(), bulkhead.getWaiting());
+					groupDynamicLimit.getValue().update(bulkhead.getInFlight(), bulkhead.getWaiting());
 				}
 			}
 			catch (final RuntimeException exception) {
-				JmsListenerBulkheadRegistry.LOGGER.warn("Could not update the dynamic limit of JMS listener bulkhead group '{}': its limit is kept.",
-						dynamicLimit.getKey(), exception);
+				JmsListenerBulkheadRegistry.LOGGER.warn("Could not update the dynamic limit of JMS listener bulkhead group '{}': its limit is kept.", group,
+						exception);
 			}
 		}
 	}
