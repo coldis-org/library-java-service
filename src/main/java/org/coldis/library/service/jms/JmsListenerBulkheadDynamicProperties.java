@@ -20,7 +20,8 @@ public class JmsListenerBulkheadDynamicProperties {
 	public static final double DEFAULT_MIN_IN_FLIGHT_CPU_MULTIPLIER = 1D;
 
 	/**
-	 * Default share of throttled CFS periods from which a window is throttled.
+	 * Default share of the CPU quota periods (cgroup {@code nr_periods}) in which
+	 * the process was throttled from which a window is throttled.
 	 */
 	public static final double DEFAULT_THROTTLED_RATIO = 0.1D;
 
@@ -42,7 +43,8 @@ public class JmsListenerBulkheadDynamicProperties {
 
 	/**
 	 * Minimum handlers per CPU ({@link CpuLimits}); default
-	 * {@value #DEFAULT_MIN_IN_FLIGHT_CPU_MULTIPLIER}.
+	 * {@value #DEFAULT_MIN_IN_FLIGHT_CPU_MULTIPLIER}. Without a dynamic maximum it
+	 * is capped at the static limit, so a static limit below it is never raised.
 	 */
 	private Double minInFlightCpuMultiplier;
 
@@ -54,8 +56,8 @@ public class JmsListenerBulkheadDynamicProperties {
 	private Double maxInFlightCpuMultiplier;
 
 	/**
-	 * Share of throttled CFS periods (0 to 1) from which a window counts as
-	 * throttled; default {@value #DEFAULT_THROTTLED_RATIO}.
+	 * Share of the CPU quota periods (cgroup {@code nr_periods}, 0 to 1) in which
+	 * the process was throttled from which a window counts as throttled; default {@value #DEFAULT_THROTTLED_RATIO}.
 	 */
 	private Double throttledRatio;
 

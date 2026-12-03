@@ -20,7 +20,8 @@ import org.slf4j.LoggerFactory;
  * Each call records whether JMS used its limit (handlers at the limit, or
  * consumers waiting) and whether consumers waited. At the end of each window
  * it reads the cgroup's throttling counters and, from the share of the
- * window's CFS periods that were throttled:
+ * window's CPU quota periods (cgroup {@code nr_periods}) in which the process was
+ * throttled:
  * <ul>
  * <li>throttled (at least {@code throttled-ratio}) while JMS used its limit:
  * multiplies the limit by {@code decrease-factor} (at least one less);</li>
@@ -143,15 +144,22 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 	}
 
 	/**
-	 * Gets the minimum of the dynamic limit: never below the reserved permits plus
-	 * one shared permit (the bulkhead's own floor).
+	 * Gets the minimum of the dynamic limit: {@code min-in-flight-cpu-multiplier}
+	 * per CPU, capped at the static limit unless a dynamic maximum is set (so a
+	 * static limit below the minimum is never raised), and never below the
+	 * reserved permits plus one shared permit (the bulkhead's own floor).
 	 *
-	 * @return The minimum (at least 1).
+	 * @param  staticMaxInFlight Static limit.
+	 * @return                   The minimum (at least 1).
 	 */
-	private int getMinimum() {
+	private int getMinimum(
+			final int staticMaxInFlight) {
+		final JmsListenerBulkheadDynamicProperties settings = this.groupProperties.getDynamic();
 		final int totalReservedPermits = this.groupProperties.getReserved().values().stream()
 				.mapToInt(reservation -> Objects.requireNonNullElse(reservation.getPermits(), 0)).sum();
-		return Math.max(totalReservedPermits + 1, this.cpuLimits.resolve(this.groupProperties.getDynamic().getMinInFlightCpuMultiplier()));
+		final int configuredMinimum = this.cpuLimits.resolve(settings.getMinInFlightCpuMultiplier());
+		return Math.max(totalReservedPermits + 1,
+				(settings.getMaxInFlightCpuMultiplier() == null ? Math.min(configuredMinimum, staticMaxInFlight) : configuredMinimum));
 	}
 
 	/**
@@ -241,7 +249,7 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 			final int waiting) {
 		if (this.isDynamic()) {
 			final int staticMaxInFlight = this.groupProperties.getActualMaxInFlight();
-			final int minimum = this.getMinimum();
+			final int minimum = this.getMinimum(staticMaxInFlight);
 			final int maximum = this.getMaximum(staticMaxInFlight, minimum);
 			final int actualDynamicMaxInFlight = this.dynamicMaxInFlight;
 			final int currentMaxInFlight = Math.max(minimum, Math.min(maximum, (actualDynamicMaxInFlight > 0 ? actualDynamicMaxInFlight : staticMaxInFlight)));
@@ -285,7 +293,8 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 	}
 
 	/**
-	 * Gets the share of throttled CFS periods of the last window.
+	 * Gets the share of the CPU quota periods of the last window in which the
+	 * process was throttled.
 	 *
 	 * @return The share (0 to 1), or {@link Double#NaN} when unknown.
 	 */

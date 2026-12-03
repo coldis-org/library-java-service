@@ -13,7 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Reads the CPU throttling counters of the process's cgroup: the CFS periods
+ * Reads the CPU throttling counters of the process's cgroup: the CPU quota
+ * periods (the Linux scheduler's bandwidth control, CFS)
  * that elapsed while the cgroup had runnable tasks ({@code nr_periods}) and
  * those in which it used its whole quota and was throttled
  * ({@code nr_throttled}), from {@code cpu.stat}: cgroup v2 at the root, else v1
@@ -47,7 +48,7 @@ public class CpuThrottlingReader {
 	/**
 	 * Cumulative throttling counters.
 	 *
-	 * @param periods          CFS periods with runnable tasks.
+	 * @param periods          CPU quota periods with runnable tasks.
 	 * @param throttledPeriods Of those, periods in which the cgroup was throttled.
 	 */
 	public record Counters(long periods, long throttledPeriods) {

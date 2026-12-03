@@ -1,5 +1,7 @@
 package org.coldis.library.test.service.jms;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -7,6 +9,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.service.jms.JmsListenerBulkhead;
@@ -15,6 +18,7 @@ import org.coldis.library.service.jms.JmsListenerBulkheadGroupProperties;
 import org.coldis.library.service.jms.JmsListenerBulkheadPermit;
 import org.coldis.library.service.jms.JmsListenerBulkheadProperties;
 import org.coldis.library.service.jms.JmsListenerBulkheadRegistry;
+import org.coldis.library.test.TestHelper;
 import org.coldis.library.thread.CpuLimits;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
@@ -371,20 +375,26 @@ public class JmsListenerBulkheadRegistryTest {
 			for (int permit = 0; permit < staticLimit; permit++) {
 				permits.add(bulkhead.acquire(null, "queue", Duration.ofMillis(10), () -> false));
 			}
-			final long deadlineNanos = System.nanoTime() + Duration.ofSeconds(10).toNanos();
-			long periods = 0L;
-			boolean isLowered = false;
-			while (!isLowered && ((System.nanoTime() - deadlineNanos) < 0)) {
-				periods += 10L;
-				Files.writeString(cgroupRoot.resolve("cpu.stat"), "nr_periods " + periods + "\nnr_throttled " + periods + "\n", StandardCharsets.UTF_8);
-				Thread.sleep(20);
-				isLowered = (bulkhead.getMaxInFlight() < staticLimit);
-			}
-			Assertions.assertTrue(isLowered);
-			Assertions.assertEquals(bulkhead.getMaxInFlight(),
+			final AtomicLong periods = new AtomicLong();
+			// Every poll adds fully throttled periods, so every window sees throttling.
+			Assertions.assertTrue(TestHelper.waitUntilValid(() -> {
+				final long currentPeriods = periods.addAndGet(10L);
+				try {
+					Files.writeString(cgroupRoot.resolve("cpu.stat"), "nr_periods " + currentPeriods + "\nnr_throttled " + currentPeriods + "\n",
+							StandardCharsets.UTF_8);
+				}
+				catch (final IOException exception) {
+					throw new UncheckedIOException(exception);
+				}
+				return bulkhead;
+			}, lowered -> (lowered.getMaxInFlight() < staticLimit) && (JmsListenerBulkheadRegistryTest.gauge(meterRegistry,
+					JmsListenerBulkheadRegistry.CPU_THROTTLED_RATIO_METRIC, JmsListenerBulkheadProperties.DEFAULT_GROUP) == 1D), TestHelper.LONG_WAIT, 20));
+			// Stops the updater so the limit no longer moves, then checks one snapshot.
+			registry.destroy();
+			final int loweredLimit = bulkhead.getMaxInFlight();
+			Assertions.assertTrue(loweredLimit < staticLimit);
+			Assertions.assertEquals(loweredLimit,
 					JmsListenerBulkheadRegistryTest.gauge(meterRegistry, JmsListenerBulkheadRegistry.MAX_IN_FLIGHT_METRIC, JmsListenerBulkheadProperties.DEFAULT_GROUP));
-			Assertions.assertEquals(1D, JmsListenerBulkheadRegistryTest.gauge(meterRegistry, JmsListenerBulkheadRegistry.CPU_THROTTLED_RATIO_METRIC,
-					JmsListenerBulkheadProperties.DEFAULT_GROUP), 0.0001D);
 		}
 		finally {
 			for (final JmsListenerBulkheadPermit permit : permits) {

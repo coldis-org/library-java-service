@@ -330,12 +330,73 @@ public class JmsListenerBulkheadDynamicLimitTest {
 		dynamicLimit.update(bulkhead.getInFlight(), bulkhead.getWaiting());
 		final int loweredLimit = bulkhead.getMaxInFlight();
 		Assertions.assertTrue(loweredLimit < this.staticLimit);
-		Assertions.assertEquals(this.staticLimit, bulkhead.getInFlight());
-		Assertions.assertFalse(bulkhead.isGateOpen(null));
+		// The gate stays closed until the handlers in flight go under the lowered
+		// limit (not the static one), then opens.
 		for (final JmsListenerBulkheadPermit permit : permits) {
+			Assertions.assertEquals(bulkhead.getInFlight() < loweredLimit, bulkhead.isGateOpen(null), "in flight " + bulkhead.getInFlight());
 			permit.close();
+			Assertions.assertEquals(bulkhead.getInFlight() < loweredLimit, bulkhead.isGateOpen(null), "in flight " + bulkhead.getInFlight());
 		}
-		Assertions.assertTrue(bulkhead.isGateOpen(null));
+		Assertions.assertEquals(0, bulkhead.getInFlight());
+	}
+
+	/**
+	 * A static limit below the dynamic minimum is never raised while no dynamic
+	 * maximum is set; with one, the minimum applies.
+	 *
+	 * @throws IOException If the cgroup cannot be written.
+	 */
+	@Test
+	@DisplayName("never raises a static limit below the dynamic minimum")
+	public void testStaticLimitBelowMinimum() throws IOException {
+		this.groupProperties.setMaxInFlightCpuMultiplier(0.5D);
+		this.groupProperties.getDynamic().setMinInFlightCpuMultiplier(2D);
+		final int lowStaticLimit = CpuLimits.getDefault().resolve(0.5D);
+		final JmsListenerBulkheadDynamicLimit dynamicLimit = this.createDynamicLimit();
+		dynamicLimit.update(0, 0);
+		for (int window = 0; window < 3; window++) {
+			this.passWindow(50L, 0L);
+			dynamicLimit.update(lowStaticLimit, 3);
+			Assertions.assertEquals(lowStaticLimit, dynamicLimit.getAsInt());
+		}
+		this.groupProperties.getDynamic().setMaxInFlightCpuMultiplier(3D);
+		this.passWindow(50L, 50L);
+		dynamicLimit.update(lowStaticLimit, 3);
+		Assertions.assertEquals(CpuLimits.getDefault().resolve(2D), dynamicLimit.getAsInt());
+	}
+
+	/**
+	 * Literal limits with a pinned CPU count (2 CPUs, dynamic minimum 1 and
+	 * maximum 4 per CPU): down to the minimum, then up 2, 4, 6, 8 (capped), then
+	 * down 8, 6, 4, 3, 2.
+	 *
+	 * @throws IOException If the cgroup cannot be written.
+	 */
+	@Test
+	@DisplayName("follows literal steps with a pinned CPU count")
+	public void testLiteralSteps() throws IOException {
+		final Path noQuotaRoot = this.cgroupRoot.resolve("no-quota");
+		Files.createDirectories(noQuotaRoot);
+		final CpuLimits twoCpus = new CpuLimits(noQuotaRoot, () -> 2);
+		this.groupProperties.getDynamic().setMaxInFlightCpuMultiplier(4D);
+		final JmsListenerBulkheadDynamicLimit dynamicLimit = new JmsListenerBulkheadDynamicLimit("test", this.groupProperties,
+				new CpuThrottlingReader(this.cgroupRoot), twoCpus, this.clockNanos::get);
+		dynamicLimit.update(0, 0);
+		for (int window = 0; window < 10; window++) {
+			this.passWindow(50L, 50L);
+			dynamicLimit.update(Integer.MAX_VALUE, 1);
+		}
+		Assertions.assertEquals(2, dynamicLimit.getAsInt());
+		for (final int expectedLimit : new int[] { 4, 6, 8, 8 }) {
+			this.passWindow(50L, 0L);
+			dynamicLimit.update(dynamicLimit.getAsInt(), 1);
+			Assertions.assertEquals(expectedLimit, dynamicLimit.getAsInt());
+		}
+		for (final int expectedLimit : new int[] { 6, 4, 3, 2, 2 }) {
+			this.passWindow(50L, 50L);
+			dynamicLimit.update(dynamicLimit.getAsInt(), 1);
+			Assertions.assertEquals(expectedLimit, dynamicLimit.getAsInt());
+		}
 	}
 
 }

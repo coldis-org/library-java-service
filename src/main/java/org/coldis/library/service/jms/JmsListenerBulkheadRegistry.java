@@ -67,7 +67,8 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	public static final String MAX_IN_FLIGHT_METRIC = "jms.listener.bulkhead.max.in.flight";
 
 	/**
-	 * Share of throttled CFS periods of the last window of the group's dynamic
+	 * Share of the CPU quota periods in which the process was throttled, over the
+	 * last window of the group's dynamic
 	 * limit, NaN when unknown (tag: group).
 	 */
 	public static final String CPU_THROTTLED_RATIO_METRIC = "jms.listener.bulkhead.cpu.throttled.ratio";
@@ -449,12 +450,16 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	}
 
 	/**
-	 * Stops the updater of the dynamic limits.
+	 * Stops the updater of the dynamic limits and waits (up to a second) for an
+	 * update in progress, so the limits no longer change once it returns.
+	 *
+	 * @throws InterruptedException If interrupted while waiting.
 	 */
 	@Override
-	public synchronized void destroy() {
+	public synchronized void destroy() throws InterruptedException {
 		if (this.dynamicLimitUpdater != null) {
 			this.dynamicLimitUpdater.shutdownNow();
+			this.dynamicLimitUpdater.awaitTermination(1, TimeUnit.SECONDS);
 		}
 	}
 

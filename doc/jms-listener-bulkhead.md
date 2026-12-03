@@ -45,7 +45,7 @@ settings configure the group named `default`.
 | `dynamic.enabled` | `true` | The limit follows the CPU throttling (see [Dynamic limit](#dynamic-limit)). Applies only without `max-in-flight`. Read every window: `false` restores the static limit at once. |
 | `dynamic.min-in-flight-cpu-multiplier` | `1` | Lowest dynamic limit per CPU (never below the reserved permits plus one). |
 | `dynamic.max-in-flight-cpu-multiplier` | unset | Highest dynamic limit per CPU. Unset: the static limit (`max-in-flight-cpu-multiplier` or its default), so the dynamic limit never runs more handlers than before. Set it above the static multiplier to let unthrottled services with waiting consumers go higher. |
-| `dynamic.throttled-ratio` | `0.1` | Share of the window's CFS periods throttled from which the window counts as throttled. |
+| `dynamic.throttled-ratio` | `0.1` | Share of the window's CPU quota periods (cgroup `nr_periods`) throttled from which the window counts as throttled. |
 | `dynamic.decrease-factor` | `0.75` | Factor a throttled, busy window multiplies the limit by (at least 1 less). |
 | `dynamic.window` | `5s` | Window over which throttling and demand are measured before the limit changes. |
 | `groups.<group>.max-in-flight`, `.max-in-flight-cpu-multiplier`, `.max-wait`, `.max-wait-deliveries`, `.reserved.*`, `.dynamic.*` | as above | The same settings for a group. Nothing is inherited from `default`. |
@@ -93,7 +93,8 @@ process's cgroup (`cpu.stat`: cgroup v2 at `/sys/fs/cgroup`, else v1 under
 CPU by default). A background thread (`jms-listener-bulkhead-dynamic-limit`)
 records each second whether the group used its limit (handlers at the limit,
 or consumers waiting) and whether consumers waited, and at the end of each
-`window` compares the share of the window's CFS periods that were throttled
+`window` compares the share of the window's CPU quota periods (Linux CFS
+bandwidth control) that were throttled
 with `throttled-ratio`:
 
 | Window | Limit |
@@ -104,8 +105,9 @@ with `throttled-ratio`:
 | Not throttled, nobody waited | Kept |
 | No data (no cgroup quota, an idle cgroup, the first window) | Kept |
 
-The minimum is `min-in-flight-cpu-multiplier` per CPU (1) and never below the
-reserved permits plus one; the maximum is `max-in-flight-cpu-multiplier` per
+The minimum is `min-in-flight-cpu-multiplier` per CPU (1), capped at the
+static limit unless a dynamic maximum is set (a group configured below 1 per
+CPU is never raised), and never below the reserved permits plus one; the maximum is `max-in-flight-cpu-multiplier` per
 CPU, by default the static limit. With the defaults the limit therefore only
 goes **down** from today's limit while the CPU is throttled, and back up to it
 once it is not: it never allows more handlers than the static limit unless
@@ -280,7 +282,7 @@ Registered when a `MeterRegistry` bean exists, for limited groups only.
 | `jms.listener.bulkhead.waiting` | gauge | `group` | Consumers waiting: at the gate before they receive, plus those holding a received message. |
 | `jms.listener.bulkhead.waiting.with.message` | gauge | `group` | Of those, consumers holding a received message while they wait for a permit (the race after the gate, or containers without the gate). Each holds a broker delivery. |
 | `jms.listener.bulkhead.max.in.flight` | gauge | `group` | Current limit (dynamic or static). |
-| `jms.listener.bulkhead.cpu.throttled.ratio` | gauge | `group` | Share of the CFS periods of the last window that were throttled (NaN while unknown: no quota, idle, or the limit is not dynamic). |
+| `jms.listener.bulkhead.cpu.throttled.ratio` | gauge | `group` | Share of the CPU quota periods of the last window that were throttled (NaN while unknown: no quota, idle, or the limit is not dynamic). |
 | `jms.listener.bulkhead.reserved.in.flight` | gauge | `group`, `reservation` | Running handlers of the reservation's listeners (may exceed its permits: the rest use shared permits). |
 | `jms.listener.bulkhead.reserved.permits` | gauge | `group`, `reservation` | Reserved permits. |
 | `jms.listener.bulkhead.wait` | timer | `group`, `destination` | Wait of every handled message: at the gate before the receive that got it, plus holding it for a permit (0 when both were immediate): count = handled messages, total = time waited. |
