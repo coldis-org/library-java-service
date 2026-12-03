@@ -70,6 +70,12 @@ public class JmsListenerBulkheadGroupProperties {
 	private List<String> factories;
 
 	/**
+	 * Dynamic limit settings (on by default, applies only without
+	 * {@code max-in-flight}).
+	 */
+	private JmsListenerBulkheadDynamicProperties dynamic;
+
+	/**
 	 * Gets the maxInFlight.
 	 *
 	 * @return The maxInFlight.
@@ -184,6 +190,26 @@ public class JmsListenerBulkheadGroupProperties {
 	public void setFactories(
 			final List<String> factories) {
 		this.factories = factories;
+	}
+
+	/**
+	 * Gets the dynamic.
+	 *
+	 * @return The dynamic.
+	 */
+	public JmsListenerBulkheadDynamicProperties getDynamic() {
+		this.dynamic = (this.dynamic == null ? new JmsListenerBulkheadDynamicProperties() : this.dynamic);
+		return this.dynamic;
+	}
+
+	/**
+	 * Sets the dynamic.
+	 *
+	 * @param dynamic New dynamic.
+	 */
+	public void setDynamic(
+			final JmsListenerBulkheadDynamicProperties dynamic) {
+		this.dynamic = dynamic;
 	}
 
 	/**

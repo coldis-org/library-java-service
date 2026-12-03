@@ -1,16 +1,24 @@
 package org.coldis.library.service.jms;
 
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
 
 import org.apache.activemq.artemis.utils.CompositeAddress;
 import org.apache.commons.lang3.StringUtils;
+import org.coldis.library.thread.CpuLimits;
+import org.coldis.library.thread.CpuThrottlingReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jms.listener.AbstractMessageListenerContainer;
 import org.springframework.stereotype.Component;
 
@@ -32,7 +40,7 @@ import io.micrometer.core.instrument.MeterRegistry;
  * factory name: they use the default group, without reservations by factory.
  */
 @Component
-public class JmsListenerBulkheadRegistry {
+public class JmsListenerBulkheadRegistry implements DisposableBean {
 
 	/**
 	 * Logger.
@@ -56,6 +64,18 @@ public class JmsListenerBulkheadRegistry {
 
 	/** Current limit (tag: group). */
 	public static final String MAX_IN_FLIGHT_METRIC = "jms.listener.bulkhead.max.in.flight";
+
+	/**
+	 * Share of the CPU quota periods in which the process was throttled, over the
+	 * last window of the group's dynamic
+	 * limit, NaN when unknown (tag: group).
+	 */
+	public static final String CPU_THROTTLED_RATIO_METRIC = "jms.listener.bulkhead.cpu.throttled.ratio";
+
+	/**
+	 * Default interval of the dynamic limit updates.
+	 */
+	public static final Duration DEFAULT_UPDATE_INTERVAL = Duration.ofSeconds(1);
 
 	/** In-flight handlers of a reservation (tags: group, reservation). */
 	public static final String RESERVED_IN_FLIGHT_METRIC = "jms.listener.bulkhead.reserved.in.flight";
@@ -108,15 +128,43 @@ public class JmsListenerBulkheadRegistry {
 	private final Map<String, JmsListenerBulkhead> bulkheads = new ConcurrentHashMap<>();
 
 	/**
+	 * Dynamic limits by group.
+	 */
+	private final Map<String, JmsListenerBulkheadDynamicLimit> dynamicLimits = new ConcurrentHashMap<>();
+
+	/**
+	 * CPU throttling reader.
+	 */
+	private final CpuThrottlingReader throttlingReader;
+
+	/**
+	 * Interval of the dynamic limit updates.
+	 */
+	private final Duration updateInterval;
+
+	/**
+	 * Updater of the dynamic limits (started with the first bulkhead).
+	 */
+	private ScheduledExecutorService dynamicLimitUpdater;
+
+	/**
 	 * Constructor. Validates the properties when the bulkhead is enabled.
 	 *
 	 * @param  properties               Properties.
 	 * @param  meterRegistryProvider    Meter registry provider.
+	 * @param  throttlingReader         CPU throttling reader.
+	 * @param  updateInterval           Interval of the dynamic limit updates.
 	 * @throws IllegalArgumentException If the properties are invalid.
 	 */
-	public JmsListenerBulkheadRegistry(final JmsListenerBulkheadProperties properties, final ObjectProvider<MeterRegistry> meterRegistryProvider) {
+	public JmsListenerBulkheadRegistry(
+			final JmsListenerBulkheadProperties properties,
+			final ObjectProvider<MeterRegistry> meterRegistryProvider,
+			final CpuThrottlingReader throttlingReader,
+			final Duration updateInterval) {
 		this.properties = Objects.requireNonNull(properties);
 		this.meterRegistryProvider = meterRegistryProvider;
+		this.throttlingReader = Objects.requireNonNull(throttlingReader);
+		this.updateInterval = Objects.requireNonNull(updateInterval);
 		this.isEnabled = properties.getEnabled();
 		final Map<String, String> actualFactoryGroups = new HashMap<>();
 		if (this.isEnabled) {
@@ -125,6 +173,18 @@ public class JmsListenerBulkheadRegistry {
 					properties.getGroups().keySet());
 		}
 		this.factoryGroups = Map.copyOf(actualFactoryGroups);
+	}
+
+	/**
+	 * Constructor: the process's cgroup and updates every second. Validates the properties when the bulkhead is enabled.
+	 *
+	 * @param  properties               Properties.
+	 * @param  meterRegistryProvider    Meter registry provider.
+	 * @throws IllegalArgumentException If the properties are invalid.
+	 */
+	@Autowired
+	public JmsListenerBulkheadRegistry(final JmsListenerBulkheadProperties properties, final ObjectProvider<MeterRegistry> meterRegistryProvider) {
+		this(properties, meterRegistryProvider, CpuThrottlingReader.getDefault(), JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
 	}
 
 	/**
@@ -192,6 +252,31 @@ public class JmsListenerBulkheadRegistry {
 	}
 
 	/**
+	 * Validates the dynamic limit settings of a group (only when they are
+	 * enabled).
+	 *
+	 * @param group           Group.
+	 * @param groupProperties Group properties.
+	 */
+	private static void validateDynamic(
+			final String group,
+			final JmsListenerBulkheadGroupProperties groupProperties) {
+		final String dynamicPrefix = JmsListenerBulkheadRegistry.getGroupPrefix(group) + ".dynamic";
+		final JmsListenerBulkheadDynamicProperties dynamic = groupProperties.getDynamic();
+		if (dynamic.getEnabled()) {
+			JmsListenerBulkheadRegistry.require(Double.isFinite(dynamic.getMinInFlightCpuMultiplier()) && (dynamic.getMinInFlightCpuMultiplier() > 0),
+					dynamicPrefix + ".min-in-flight-cpu-multiplier must be positive.");
+			JmsListenerBulkheadRegistry.require((dynamic.getMaxInFlightCpuMultiplier() == null) || (Double.isFinite(dynamic.getMaxInFlightCpuMultiplier())
+					&& (dynamic.getMaxInFlightCpuMultiplier() >= dynamic.getMinInFlightCpuMultiplier())), dynamicPrefix + ".max-in-flight-cpu-multiplier must be at least " + dynamicPrefix + ".min-in-flight-cpu-multiplier.");
+			JmsListenerBulkheadRegistry.require((dynamic.getThrottledRatio() > 0) && (dynamic.getThrottledRatio() <= 1),
+					dynamicPrefix + ".throttled-ratio must be above 0 and at most 1.");
+			JmsListenerBulkheadRegistry.require((dynamic.getDecreaseFactor() > 0) && (dynamic.getDecreaseFactor() < 1),
+					dynamicPrefix + ".decrease-factor must be above 0 and below 1.");
+			JmsListenerBulkheadRegistry.require(!dynamic.getWindow().isNegative() && !dynamic.getWindow().isZero(), dynamicPrefix + ".window must be positive.");
+		}
+	}
+
+	/**
 	 * Validates a group.
 	 *
 	 * @param group           Group.
@@ -206,6 +291,7 @@ public class JmsListenerBulkheadRegistry {
 		JmsListenerBulkheadRegistry.require((groupProperties.getMaxWait() == null) || !groupProperties.getMaxWait().isNegative(),
 				groupPrefix + ".max-wait must not be negative.");
 		JmsListenerBulkheadRegistry.validateReservations(group, groupProperties);
+		JmsListenerBulkheadRegistry.validateDynamic(group, groupProperties);
 	}
 
 	/**
@@ -293,10 +379,12 @@ public class JmsListenerBulkheadRegistry {
 	/**
 	 * Registers the gauges of a new bulkhead, when a meter registry is available.
 	 *
-	 * @param bulkhead Bulkhead.
+	 * @param bulkhead     Bulkhead.
+	 * @param dynamicLimit Dynamic limit of the bulkhead.
 	 */
 	private void registerGauges(
-			final JmsListenerBulkhead bulkhead) {
+			final JmsListenerBulkhead bulkhead,
+			final JmsListenerBulkheadDynamicLimit dynamicLimit) {
 		final MeterRegistry meterRegistry = (this.meterRegistryProvider == null ? null : this.meterRegistryProvider.getIfAvailable());
 		if (meterRegistry != null) {
 			Gauge.builder(JmsListenerBulkheadRegistry.IN_FLIGHT_METRIC, bulkhead, JmsListenerBulkhead::getInFlight).tag("group", bulkhead.getGroup())
@@ -307,6 +395,8 @@ public class JmsListenerBulkheadRegistry {
 					.tag("group", bulkhead.getGroup()).register(meterRegistry);
 			Gauge.builder(JmsListenerBulkheadRegistry.MAX_IN_FLIGHT_METRIC, bulkhead, JmsListenerBulkhead::getMaxInFlight).tag("group", bulkhead.getGroup())
 					.register(meterRegistry);
+			Gauge.builder(JmsListenerBulkheadRegistry.CPU_THROTTLED_RATIO_METRIC, dynamicLimit, JmsListenerBulkheadDynamicLimit::getLastThrottledRatio)
+					.tag("group", bulkhead.getGroup()).register(meterRegistry);
 			for (final String reservation : bulkhead.getReservations()) {
 				Gauge.builder(JmsListenerBulkheadRegistry.RESERVED_IN_FLIGHT_METRIC, bulkhead, target -> target.getInFlight(reservation))
 						.tag("group", bulkhead.getGroup()).tag("reservation", reservation).register(meterRegistry);
@@ -317,9 +407,57 @@ public class JmsListenerBulkheadRegistry {
 	}
 
 	/**
-	 * Creates the bulkhead of a limited group and registers its gauges. Its
-	 * limit is read from the group settings on use, so a changed property
-	 * applies live; a limit removed at runtime lifts the limit.
+	 * Updates every dynamic limit with its bulkhead's state. A failure of one
+	 * group is logged and leaves its limit as it was; the others still update.
+	 */
+	private void updateDynamicLimits() {
+		for (final Map.Entry<String, JmsListenerBulkheadDynamicLimit> groupDynamicLimit : this.dynamicLimits.entrySet()) {
+			final String group = groupDynamicLimit.getKey();
+			final JmsListenerBulkhead bulkhead = this.bulkheads.get(group);
+			try {
+				if (bulkhead != null) {
+					groupDynamicLimit.getValue().update(bulkhead.getInFlight(), bulkhead.getWaiting());
+				}
+			}
+			catch (final RuntimeException exception) {
+				JmsListenerBulkheadRegistry.LOGGER.warn("Could not update the dynamic limit of JMS listener bulkhead group '{}': its limit is kept.", group,
+						exception);
+			}
+		}
+	}
+
+	/**
+	 * Starts the updater of the dynamic limits, once, with the first bulkhead,
+	 * even when no group's limit is dynamic yet: {@code dynamic.enabled} and
+	 * {@code max-in-flight} are read live, so a group can become dynamic later.
+	 * Each run then only resets the groups that are not dynamic.
+	 */
+	private synchronized void startDynamicLimitUpdater() {
+		if (this.dynamicLimitUpdater == null) {
+			this.dynamicLimitUpdater = Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("jms-listener-bulkhead-dynamic-limit").factory());
+			this.dynamicLimitUpdater.scheduleWithFixedDelay(this::updateDynamicLimits, 0, this.updateInterval.toNanos(), TimeUnit.NANOSECONDS);
+		}
+	}
+
+	/**
+	 * Stops the updater of the dynamic limits and waits (up to a second) for an
+	 * update in progress, so the limits no longer change once it returns.
+	 *
+	 * @throws InterruptedException If interrupted while waiting.
+	 */
+	@Override
+	public synchronized void destroy() throws InterruptedException {
+		if (this.dynamicLimitUpdater != null) {
+			this.dynamicLimitUpdater.shutdownNow();
+			this.dynamicLimitUpdater.awaitTermination(1, TimeUnit.SECONDS);
+		}
+	}
+
+	/**
+	 * Creates the bulkhead of a limited group, registers its gauges and starts
+	 * the updater of the dynamic limits. Its limit is read from the group settings
+	 * on use (through its dynamic limit), so a changed property applies live; a
+	 * limit removed at runtime lifts the limit.
 	 *
 	 * @param  group           Group.
 	 * @param  groupProperties Group settings.
@@ -332,11 +470,12 @@ public class JmsListenerBulkheadRegistry {
 		groupProperties.getReserved().forEach((
 				reservation,
 				reservationProperties) -> reservedPermits.put(reservation, reservationProperties.getPermits()));
-		final JmsListenerBulkhead bulkhead = new JmsListenerBulkhead(group, () -> {
-			final Integer maxInFlight = groupProperties.getActualMaxInFlight();
-			return (maxInFlight == null ? Integer.MAX_VALUE : maxInFlight);
-		}, reservedPermits);
-		this.registerGauges(bulkhead);
+		final JmsListenerBulkheadDynamicLimit dynamicLimit = new JmsListenerBulkheadDynamicLimit(group, groupProperties, this.throttlingReader,
+				CpuLimits.getDefault(), System::nanoTime);
+		final JmsListenerBulkhead bulkhead = new JmsListenerBulkhead(group, dynamicLimit, reservedPermits);
+		this.dynamicLimits.put(group, dynamicLimit);
+		this.registerGauges(bulkhead, dynamicLimit);
+		this.startDynamicLimitUpdater();
 		return bulkhead;
 	}
 
