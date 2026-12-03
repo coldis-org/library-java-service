@@ -102,12 +102,12 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 	/**
 	 * If JMS used its limit during the running window. Updater thread only.
 	 */
-	private boolean isBusy;
+	private boolean hasReachedLimitInWindow;
 
 	/**
 	 * If consumers waited during the running window. Updater thread only.
 	 */
-	private boolean hasDemand;
+	private boolean hasWaitingConsumersInWindow;
 
 	/**
 	 * Constructor.
@@ -195,10 +195,10 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 		int nextMaxInFlight = currentMaxInFlight;
 		if (throttledRatio != null) {
 			if (throttledRatio >= settings.getThrottledRatio()) {
-				nextMaxInFlight = (this.isBusy ? Math.min(currentMaxInFlight - 1, (int) Math.floor(currentMaxInFlight * settings.getDecreaseFactor()))
+				nextMaxInFlight = (this.hasReachedLimitInWindow ? Math.min(currentMaxInFlight - 1, (int) Math.floor(currentMaxInFlight * settings.getDecreaseFactor()))
 						: currentMaxInFlight);
 			}
-			else if (this.hasDemand) {
+			else if (this.hasWaitingConsumersInWindow) {
 				nextMaxInFlight = currentMaxInFlight + (int) Math.ceil(Math.sqrt(currentMaxInFlight));
 			}
 		}
@@ -225,16 +225,16 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 		final int nextMaxInFlight = this.computeNextMaxInFlight(currentMaxInFlight, throttledRatio, minimum, maximum);
 		if (nextMaxInFlight != currentMaxInFlight) {
 			JmsListenerBulkheadDynamicLimit.LOGGER.debug(
-					"JMS listener bulkhead group '{}' limit changed from {} to {} (throttled ratio {}, busy {}, demand {}, minimum {}, maximum {}).",
-					this.group, currentMaxInFlight, nextMaxInFlight, throttledRatio, this.isBusy, this.hasDemand, minimum, maximum);
+					"JMS listener bulkhead group '{}' limit changed from {} to {} (throttled ratio {}, reached limit {}, consumers waited {}, minimum {}, maximum {}).",
+					this.group, currentMaxInFlight, nextMaxInFlight, throttledRatio, this.hasReachedLimitInWindow, this.hasWaitingConsumersInWindow, minimum, maximum);
 		}
 		this.lastThrottledRatio = throttledRatio;
 		this.dynamicMaxInFlight = nextMaxInFlight;
 		this.windowStartCounters = counters;
 		this.windowEndNanos = nowNanos + this.groupProperties.getDynamic().getWindow().toNanos();
 		this.isWindowStarted = true;
-		this.isBusy = false;
-		this.hasDemand = false;
+		this.hasReachedLimitInWindow = false;
+		this.hasWaitingConsumersInWindow = false;
 	}
 
 	/**
@@ -253,8 +253,8 @@ public class JmsListenerBulkheadDynamicLimit implements IntSupplier {
 			final int maximum = this.getMaximum(staticMaxInFlight, minimum);
 			final int actualDynamicMaxInFlight = this.dynamicMaxInFlight;
 			final int currentMaxInFlight = Math.max(minimum, Math.min(maximum, (actualDynamicMaxInFlight > 0 ? actualDynamicMaxInFlight : staticMaxInFlight)));
-			this.isBusy = this.isBusy || (waiting > 0) || (inFlight >= currentMaxInFlight);
-			this.hasDemand = this.hasDemand || (waiting > 0);
+			this.hasReachedLimitInWindow = this.hasReachedLimitInWindow || (waiting > 0) || (inFlight >= currentMaxInFlight);
+			this.hasWaitingConsumersInWindow = this.hasWaitingConsumersInWindow || (waiting > 0);
 			final long nowNanos = this.nanoClock.getAsLong();
 			if (!this.isWindowStarted || ((nowNanos - this.windowEndNanos) >= 0)) {
 				this.endWindow(currentMaxInFlight, minimum, maximum, nowNanos);

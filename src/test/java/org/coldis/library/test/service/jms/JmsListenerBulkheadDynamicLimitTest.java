@@ -158,6 +158,15 @@ public class JmsListenerBulkheadDynamicLimitTest {
 		Assertions.assertNull(new CpuThrottlingReader(this.cgroupRoot.resolve("missing")).read());
 		this.writeStatistics(this.cgroupRoot.resolve("partial"), "other");
 		Assertions.assertNull(new CpuThrottlingReader(this.cgroupRoot.resolve("partial")).read());
+		final Path cgroupV1CpuRoot = this.cgroupRoot.resolve("v1-cpu");
+		this.writeStatistics(cgroupV1CpuRoot.resolve("cpu"), "nr_periods");
+		Assertions.assertEquals(new CpuThrottlingReader.Counters(1_100L, 25L), new CpuThrottlingReader(cgroupV1CpuRoot).read());
+
+		// Counters that went back (a cgroup reset) give no share; the share is
+		// capped at 1.
+		Assertions.assertNull(new CpuThrottlingReader.Counters(10L, 0L).getThrottledRatioSince(first));
+		Assertions.assertNull(new CpuThrottlingReader.Counters(1_100L, 0L).getThrottledRatioSince(new CpuThrottlingReader.Counters(1_000L, 5L)));
+		Assertions.assertEquals(1D, new CpuThrottlingReader.Counters(1_010L, 50L).getThrottledRatioSince(first), 0.0001D);
 	}
 
 	/**

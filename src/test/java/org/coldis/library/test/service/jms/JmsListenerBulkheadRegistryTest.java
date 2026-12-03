@@ -5,6 +5,7 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -380,8 +381,10 @@ public class JmsListenerBulkheadRegistryTest {
 			Assertions.assertTrue(TestHelper.waitUntilValid(() -> {
 				final long currentPeriods = periods.addAndGet(10L);
 				try {
-					Files.writeString(cgroupRoot.resolve("cpu.stat"), "nr_periods " + currentPeriods + "\nnr_throttled " + currentPeriods + "\n",
-							StandardCharsets.UTF_8);
+					// Written aside and moved, so the updater never reads a partial file.
+					final Path statistics = Files.writeString(cgroupRoot.resolve("cpu.stat.new"),
+							"nr_periods " + currentPeriods + "\nnr_throttled " + currentPeriods + "\n", StandardCharsets.UTF_8);
+					Files.move(statistics, cgroupRoot.resolve("cpu.stat"), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
 				}
 				catch (final IOException exception) {
 					throw new UncheckedIOException(exception);

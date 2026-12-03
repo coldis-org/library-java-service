@@ -125,6 +125,8 @@ public class CpuThrottlingReader {
 	 */
 	public Counters read() {
 		Counters counters = null;
+		// Must match the directories CpuLimits (core) reads the quota from, so the
+		// quota and the throttling come from the same cgroup.
 		for (final String controller : List.of("", "cpu", "cpu,cpuacct")) {
 			final Path directory = (controller.isEmpty() ? this.cgroupRoot : this.cgroupRoot.resolve(controller));
 			counters = (counters == null ? CpuThrottlingReader.readCounters(directory.resolve("cpu.stat")) : counters);
