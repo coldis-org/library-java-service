@@ -427,7 +427,10 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	}
 
 	/**
-	 * Starts the updater of the dynamic limits, once.
+	 * Starts the updater of the dynamic limits, once, with the first bulkhead,
+	 * even when no group's limit is dynamic yet: {@code dynamic.enabled} and
+	 * {@code max-in-flight} are read live, so a group can become dynamic later.
+	 * Each run then only resets the groups that are not dynamic.
 	 */
 	private synchronized void startDynamicLimitUpdater() {
 		if (this.dynamicLimitUpdater == null) {
