@@ -4,8 +4,8 @@ import java.util.Objects;
 import java.util.function.IntSupplier;
 import java.util.function.LongSupplier;
 
-import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.thread.CpuLimits;
+import org.coldis.library.thread.CpuThrottlingReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 

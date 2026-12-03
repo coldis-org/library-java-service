@@ -32,12 +32,8 @@ they still multiply `availableProcessors()`.
 
 ## Throttling
 
-`CpuThrottlingReader` (`service/cpu`) reads the cgroup's cumulative CPU quota counters (Linux CFS bandwidth control) (`nr_periods`,
-`nr_throttled` from `cpu.stat`: v2 at the root, else v1 under `cpu` or `cpu,cpuacct`); the share of
-throttled periods of a window is the ratio of their increases. Used by the listener bulkhead's
-[dynamic limit](jms-listener-bulkhead.md#dynamic-limit). Without a quota the counters do not grow and
-there is no signal.
-
-Follow-up: the reader repeats `CpuLimits`' cgroup layout (root, then `cpu`, then `cpu,cpuacct`). Move it
-to core beside `CpuLimits`, sharing one list of cgroup directories, on the next core release, so the
-quota and the throttling are always read from the same cgroup.
+`CpuThrottlingReader` (core, beside `CpuLimits`) reads the cgroup's cumulative CPU quota counters
+(Linux CFS bandwidth control: `nr_periods`, `nr_throttled` from `cpu.stat`) from the same cgroup
+directories `CpuLimits` reads the quota from; the share of throttled periods of a window is the ratio
+of their increases. Used by the listener bulkhead's [dynamic limit](jms-listener-bulkhead.md#dynamic-limit).
+Without a quota the counters do not grow and there is no signal.

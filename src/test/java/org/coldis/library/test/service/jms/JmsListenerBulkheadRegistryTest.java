@@ -12,7 +12,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.service.jms.JmsListenerBulkhead;
 import org.coldis.library.service.jms.JmsListenerBulkheadBinding;
 import org.coldis.library.service.jms.JmsListenerBulkheadGroupProperties;
@@ -21,6 +20,7 @@ import org.coldis.library.service.jms.JmsListenerBulkheadProperties;
 import org.coldis.library.service.jms.JmsListenerBulkheadRegistry;
 import org.coldis.library.test.TestHelper;
 import org.coldis.library.thread.CpuLimits;
+import org.coldis.library.thread.CpuThrottlingReader;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;

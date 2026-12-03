@@ -12,8 +12,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.apache.activemq.artemis.utils.CompositeAddress;
 import org.apache.commons.lang3.StringUtils;
-import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.thread.CpuLimits;
+import org.coldis.library.thread.CpuThrottlingReader;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -184,7 +184,7 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 */
 	@Autowired
 	public JmsListenerBulkheadRegistry(final JmsListenerBulkheadProperties properties, final ObjectProvider<MeterRegistry> meterRegistryProvider) {
-		this(properties, meterRegistryProvider, new CpuThrottlingReader(CpuLimits.CGROUP_ROOT), JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
+		this(properties, meterRegistryProvider, CpuThrottlingReader.getDefault(), JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
 	}
 
 	/**

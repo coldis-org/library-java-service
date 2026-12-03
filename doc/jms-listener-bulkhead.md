@@ -388,7 +388,7 @@ threads busy queues wait behind them.
   one bulkhead per limited group, gauges, the dynamic limit updater thread.
 - `JmsListenerBulkheadDynamicLimit`: the limit of a group (the supplier the
   bulkhead reads), recomputed each window from the CPU throttling
-  (`CpuThrottlingReader`, `service/cpu`).
+  (core `CpuThrottlingReader`).
 - `JmsListenerBulkheadBinding`: what one listener uses (bulkhead, reservation,
   destination, wait timer and aborted counters).
 - `ExtendedMessageListenerContainer`: a `DefaultMessageListenerContainer`

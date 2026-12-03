@@ -10,13 +10,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
 
-import org.coldis.library.service.cpu.CpuThrottlingReader;
 import org.coldis.library.service.jms.JmsListenerBulkhead;
 import org.coldis.library.service.jms.JmsListenerBulkheadDynamicLimit;
 import org.coldis.library.service.jms.JmsListenerBulkheadGroupProperties;
 import org.coldis.library.service.jms.JmsListenerBulkheadPermit;
 import org.coldis.library.service.jms.JmsListenerBulkheadReservationProperties;
 import org.coldis.library.thread.CpuLimits;
+import org.coldis.library.thread.CpuThrottlingReader;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * {@link JmsListenerBulkheadDynamicLimit} and {@link CpuThrottlingReader}: the
+ * {@link JmsListenerBulkheadDynamicLimit} (the reader is tested in core): the
  * limit follows the throttling of a cgroup written to a temporary folder, with
  * a manual clock, through a real {@link JmsListenerBulkhead}.
  */
@@ -133,40 +133,6 @@ public class JmsListenerBulkheadDynamicLimitTest {
 		this.periods = 1_000L;
 		this.throttledPeriods = 0L;
 		this.writeStatistics(this.cgroupRoot, "nr_periods");
-	}
-
-	/**
-	 * The reader parses cgroup v2 and v1 statistics and computes the throttled
-	 * share of a window.
-	 *
-	 * @throws IOException If the cgroup cannot be written.
-	 */
-	@Test
-	@DisplayName("reads cgroup v2 and v1 throttling counters")
-	public void testReadsCounters() throws IOException {
-		final CpuThrottlingReader.Counters first = new CpuThrottlingReader(this.cgroupRoot).read();
-		Assertions.assertEquals(new CpuThrottlingReader.Counters(1_000L, 0L), first);
-		this.periods = 1_100L;
-		this.throttledPeriods = 25L;
-		this.writeStatistics(this.cgroupRoot, "nr_periods");
-		Assertions.assertEquals(0.25D, new CpuThrottlingReader(this.cgroupRoot).read().getThrottledRatioSince(first), 0.0001D);
-		Assertions.assertNull(first.getThrottledRatioSince(first));
-
-		final Path cgroupV1Root = this.cgroupRoot.resolve("v1");
-		this.writeStatistics(cgroupV1Root.resolve("cpu,cpuacct"), "nr_periods");
-		Assertions.assertEquals(new CpuThrottlingReader.Counters(1_100L, 25L), new CpuThrottlingReader(cgroupV1Root).read());
-		Assertions.assertNull(new CpuThrottlingReader(this.cgroupRoot.resolve("missing")).read());
-		this.writeStatistics(this.cgroupRoot.resolve("partial"), "other");
-		Assertions.assertNull(new CpuThrottlingReader(this.cgroupRoot.resolve("partial")).read());
-		final Path cgroupV1CpuRoot = this.cgroupRoot.resolve("v1-cpu");
-		this.writeStatistics(cgroupV1CpuRoot.resolve("cpu"), "nr_periods");
-		Assertions.assertEquals(new CpuThrottlingReader.Counters(1_100L, 25L), new CpuThrottlingReader(cgroupV1CpuRoot).read());
-
-		// Counters that went back (a cgroup reset) give no share; the share is
-		// capped at 1.
-		Assertions.assertNull(new CpuThrottlingReader.Counters(10L, 0L).getThrottledRatioSince(first));
-		Assertions.assertNull(new CpuThrottlingReader.Counters(1_100L, 0L).getThrottledRatioSince(new CpuThrottlingReader.Counters(1_000L, 5L)));
-		Assertions.assertEquals(1D, new CpuThrottlingReader.Counters(1_010L, 50L).getThrottledRatioSince(first), 0.0001D);
 	}
 
 	/**
