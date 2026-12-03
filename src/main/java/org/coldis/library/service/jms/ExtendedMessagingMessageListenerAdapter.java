@@ -17,6 +17,7 @@ import org.springframework.jms.listener.adapter.ListenerExecutionFailedException
 import org.springframework.jms.listener.adapter.MessagingMessageListenerAdapter;
 
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.JMSException;
 import jakarta.jms.Message;
@@ -64,6 +65,29 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	 * or processed).
 	 */
 	public static final String STALE_CHECKED_MESSAGES_METRIC = "jms.stale.filter.checked";
+
+	/**
+	 * Async hop of each delivery that reaches the async hops check (tag:
+	 * destination): the {@value #CURRENT_ASYNC_HOP_PARAMETER} property as read
+	 * from the message (0 when absent), recorded before the check, so messages
+	 * over the limit are included. A redelivered message is recorded again.
+	 * Messages dropped by the stale message filter before the check are not
+	 * recorded. Count, sum and max only (no histogram buckets or percentiles).
+	 */
+	public static final String ASYNC_HOPS_METRIC = "jms.async.hops";
+
+	/**
+	 * Deliveries over the maximum async hops moved to the async hops exceeded
+	 * queue (tag: destination), counted once the copy was sent: in a transacted
+	 * session that is before the commit, so a delivery rolled back afterwards is
+	 * counted again when redelivered.
+	 */
+	public static final String ASYNC_HOPS_EXCEEDED_METRIC = "jms.async.hops.exceeded";
+
+	/**
+	 * Async hops exceeded queue.
+	 */
+	private static final String ASYNC_HOPS_EXCEEDED_QUEUE = "async-hops/exceeded";
 
 	/**
 	 * JMS converter properties.
@@ -146,9 +170,11 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	}
 
 	/**
-	 * Sets the meter registry supplier, used to count dropped and checked messages
-	 * ({@value #DROPPED_MESSAGES_METRIC}, {@value #STALE_DROPPED_MESSAGES_METRIC}
-	 * and {@value #STALE_CHECKED_MESSAGES_METRIC}).
+	 * Sets the meter registry supplier, used to count dropped, checked and async
+	 * hops exceeded messages ({@value #DROPPED_MESSAGES_METRIC},
+	 * {@value #STALE_DROPPED_MESSAGES_METRIC}, {@value #STALE_CHECKED_MESSAGES_METRIC}
+	 * and {@value #ASYNC_HOPS_EXCEEDED_METRIC}) and to record the async hop of
+	 * received messages ({@value #ASYNC_HOPS_METRIC}).
 	 *
 	 * @param meterRegistrySupplier Meter registry supplier.
 	 */
@@ -258,6 +284,37 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	}
 
 	/**
+	 * Gets the meter registry.
+	 *
+	 * @return The meter registry, or null when unavailable.
+	 */
+	private MeterRegistry getMeterRegistry() {
+		return (this.meterRegistrySupplier == null ? null : this.meterRegistrySupplier.get());
+	}
+
+	/**
+	 * Gets the destination tag of a message metric: the message destination
+	 * address.
+	 *
+	 * @param  message Message.
+	 * @return         The destination address, or "unknown" when it cannot be
+	 *                 read (also when the message has no Artemis destination).
+	 */
+	private String getMetricDestination(
+			final Message message) {
+		String destination = "unknown";
+		try {
+			if (message.getJMSDestination() instanceof final ActiveMQDestination messageDestination) {
+				destination = Objects.toString(messageDestination.getAddress(), destination);
+			}
+		}
+		catch (final JMSException exception) {
+			ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Measured message destination could not be read.", exception);
+		}
+		return destination;
+	}
+
+	/**
 	 * Counts a message, when a meter registry is available.
 	 *
 	 * @param metricName Metric name.
@@ -268,16 +325,26 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 			final String metricName,
 			final Message message,
 			final String... tags) {
-		final MeterRegistry meterRegistry = (this.meterRegistrySupplier == null ? null : this.meterRegistrySupplier.get());
+		final MeterRegistry meterRegistry = this.getMeterRegistry();
 		if (meterRegistry != null) {
-			String destination = "unknown";
-			try {
-				destination = Objects.toString(((ActiveMQDestination) message.getJMSDestination()).getAddress(), destination);
-			}
-			catch (final JMSException exception) {
-				ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Counted message destination could not be read.", exception);
-			}
-			Counter.builder(metricName).tag("destination", destination).tags(tags).register(meterRegistry).increment();
+			Counter.builder(metricName).tag("destination", this.getMetricDestination(message)).tags(tags).register(meterRegistry).increment();
+		}
+	}
+
+	/**
+	 * Records the async hop of a message ({@value #ASYNC_HOPS_METRIC}), when a
+	 * meter registry is available.
+	 *
+	 * @param message         Message.
+	 * @param currentAsyncHop Async hop read from the message.
+	 */
+	private void recordAsyncHop(
+			final Message message,
+			final Long currentAsyncHop) {
+		final MeterRegistry meterRegistry = this.getMeterRegistry();
+		if (meterRegistry != null) {
+			DistributionSummary.builder(ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_METRIC).tag("destination", this.getMetricDestination(message))
+					.publishPercentileHistogram(false).register(meterRegistry).record(currentAsyncHop);
 		}
 	}
 
@@ -317,7 +384,8 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	}
 
 	/**
-	 * Validates if the maximum number of async hops was exceeded.
+	 * Validates if the maximum number of async hops was exceeded. Records the
+	 * message async hop ({@value #ASYNC_HOPS_METRIC}) before the check.
 	 *
 	 * @throws JMSException If there is any problem accessing the message.
 	 */
@@ -325,6 +393,7 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 			final Message message) throws JMSException {
 		final Long maximumAsyncHops = this.jmsConverterProperties.getMaximumAsyncHops();
 		final Long currentAsyncHop = JmsMessageHelper.getLongProperty(message, ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, 0L);
+		this.recordAsyncHop(message, currentAsyncHop);
 		if ((maximumAsyncHops > 0) && (currentAsyncHop > maximumAsyncHops)) {
 			final String destination = ((ActiveMQDestination) message.getJMSDestination()).getAddress();
 			throw new JmsAsyncHopsExceededException(destination, currentAsyncHop);
@@ -516,11 +585,13 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 			copiedMessage.setObjectProperty(org.apache.activemq.artemis.api.core.Message.HDR_ORIGINAL_QUEUE.toString(),
 					this.getConsumedQueueName(destination));
 			copiedMessage.setLongProperty(ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, 0L);
-			try (MessageProducer producer = session.createProducer(session.createQueue("async-hops/exceeded"))) {
+			try (MessageProducer producer = session
+					.createProducer(session.createQueue(ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_EXCEEDED_QUEUE))) {
 				producer.send(copiedMessage);
 			}
-			ExtendedMessagingMessageListenerAdapter.LOGGER.warn("{} Sending message '{}' to 'async-hops/exceeded' queue.", exception.getLocalizedMessage(),
-					message.getJMSMessageID());
+			this.countMessage(ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_EXCEEDED_METRIC, message);
+			ExtendedMessagingMessageListenerAdapter.LOGGER.warn("{} Sending message '{}' to '{}' queue.", exception.getLocalizedMessage(),
+					message.getJMSMessageID(), ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_EXCEEDED_QUEUE);
 		}
 		// Handles listener execution failed exceptions.
 		catch (final ListenerExecutionFailedException exception) {

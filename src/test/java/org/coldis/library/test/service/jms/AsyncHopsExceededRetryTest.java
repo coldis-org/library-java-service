@@ -25,6 +25,9 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.jms.core.JmsTemplate;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
+import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.ConnectionFactory;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
@@ -68,6 +71,10 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 	/** JMS converter properties. */
 	@Autowired
 	private JmsConverterProperties jmsConverterProperties;
+
+	/** Meter registry. */
+	@Autowired
+	private MeterRegistry meterRegistry;
 
 	/**
 	 * Gets the native connection factory.
@@ -155,6 +162,65 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 	}
 
 	/**
+	 * Gets the async hops summary of the original queue.
+	 *
+	 * @return The summary, or null when nothing was recorded yet.
+	 */
+	private DistributionSummary getAsyncHopsSummary() {
+		return this.meterRegistry.find(ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_METRIC)
+				.tag("destination", AsyncHopsExceededRetryTestListener.ORIGINAL_QUEUE).summary();
+	}
+
+	/**
+	 * Gets the async hops summary count of the original queue.
+	 *
+	 * @return The recorded messages count.
+	 */
+	private Long getAsyncHopsCount() {
+		final DistributionSummary asyncHopsSummary = this.getAsyncHopsSummary();
+		return (asyncHopsSummary == null ? 0L : asyncHopsSummary.count());
+	}
+
+	/**
+	 * Gets the async hops summary total of the original queue.
+	 *
+	 * @return The sum of the recorded hops.
+	 */
+	private Double getAsyncHopsTotal() {
+		final DistributionSummary asyncHopsSummary = this.getAsyncHopsSummary();
+		return (asyncHopsSummary == null ? 0D : asyncHopsSummary.totalAmount());
+	}
+
+	/**
+	 * Gets the async hops exceeded count of the original queue.
+	 *
+	 * @return The exceeded messages count.
+	 */
+	private Long getAsyncHopsExceededCount() {
+		final Counter exceededCounter = this.meterRegistry.find(ExtendedMessagingMessageListenerAdapter.ASYNC_HOPS_EXCEEDED_METRIC)
+				.tag("destination", AsyncHopsExceededRetryTestListener.ORIGINAL_QUEUE).counter();
+		return (exceededCounter == null ? 0L : (long) exceededCounter.count());
+	}
+
+	/**
+	 * Sends a test message to the original queue with a given async hop.
+	 *
+	 * @param testIdentifier Test identifier.
+	 * @param asyncHop       Async hop (null for a null-valued hop property, read
+	 *                           as absent).
+	 */
+	private void sendWithAsyncHop(
+			final Long testIdentifier,
+			final Long asyncHop) {
+		this.jmsTemplate.convertAndSend(AsyncHopsExceededRetryTestListener.ORIGINAL_QUEUE,
+				new DtoTestObject(testIdentifier, "2", "3", 4, new int[] { 5, 6 }, 7), message -> {
+					message.setObjectProperty(ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, asyncHop);
+					message.setLongProperty(AsyncHopsExceededRetryTest.TEST_IDENTIFIER_PROPERTY, testIdentifier);
+					return message;
+				});
+	}
+
+	/**
 	 * Sends a message already over the hops limit, waits for it in the exceeded
 	 * queue and retries it.
 	 *
@@ -186,6 +252,43 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 		// Retries it as the console does.
 		Assertions.assertEquals(expectedCopiesCount, this.retryExceededQueue(testIdentifier));
 		TestHelper.waitUntilValid(() -> this.countInExceededQueue(testIdentifier), count -> count == 0, TestHelper.REGULAR_WAIT, TestHelper.SHORT_WAIT);
+		Assertions.assertEquals(0, this.countInExceededQueue(testIdentifier));
+	}
+
+	/**
+	 * Tests the async hops metrics: every received message records its hop, and
+	 * only messages moved to the exceeded queue are counted as exceeded.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Received messages record their async hop and moved ones count as exceeded, by destination")
+	public void testAsyncHopsMetrics() throws Exception {
+		final Long testIdentifier = RandomHelper.getPositiveRandomLong(Long.MAX_VALUE);
+		AsyncHopsExceededRetryTestListener.reset(testIdentifier);
+		final Long maximumAsyncHops = this.jmsConverterProperties.getMaximumAsyncHops();
+		final Long asyncHopsCountBefore = this.getAsyncHopsCount();
+		final Double asyncHopsTotalBefore = this.getAsyncHopsTotal();
+		final Long asyncHopsExceededCountBefore = this.getAsyncHopsExceededCount();
+
+		// Sends two messages over the limit, one under it and one without a hop.
+		this.sendWithAsyncHop(testIdentifier, maximumAsyncHops + 1);
+		this.sendWithAsyncHop(testIdentifier, maximumAsyncHops + 2);
+		this.sendWithAsyncHop(testIdentifier, 3L);
+		this.sendWithAsyncHop(testIdentifier, null);
+
+		// Only the messages over the limit are moved and counted as exceeded, all
+		// four record their hop (0 for the one without a hop).
+		this.assertCountSettles(() -> AsyncHopsExceededRetryTestListener.getProcessedCount(AsyncHopsExceededRetryTestListener.QUEUE_LISTENER), 2L);
+		this.assertCountSettles(this::getAsyncHopsExceededCount, asyncHopsExceededCountBefore + 2);
+		this.assertCountSettles(this::getAsyncHopsCount, asyncHopsCountBefore + 4);
+		Assertions.assertEquals(2, this.countInExceededQueue(testIdentifier));
+		Assertions.assertEquals(asyncHopsTotalBefore + (maximumAsyncHops + 1) + (maximumAsyncHops + 2) + 3, this.getAsyncHopsTotal());
+		Assertions.assertTrue(this.getAsyncHopsSummary().max() >= (maximumAsyncHops + 2));
+
+		// Cleans the exceeded queue up.
+		Assertions.assertNotNull(this.takeFromExceededQueue(testIdentifier));
+		Assertions.assertNotNull(this.takeFromExceededQueue(testIdentifier));
 		Assertions.assertEquals(0, this.countInExceededQueue(testIdentifier));
 	}
 
