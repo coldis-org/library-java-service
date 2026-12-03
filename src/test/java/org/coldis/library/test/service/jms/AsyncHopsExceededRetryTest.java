@@ -206,14 +206,15 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 	 * Sends a test message to the original queue with a given async hop.
 	 *
 	 * @param testIdentifier Test identifier.
-	 * @param asyncHop       Async hop.
+	 * @param asyncHop       Async hop (null for a null-valued hop property, read
+	 *                           as absent).
 	 */
 	private void sendWithAsyncHop(
 			final Long testIdentifier,
 			final Long asyncHop) {
 		this.jmsTemplate.convertAndSend(AsyncHopsExceededRetryTestListener.ORIGINAL_QUEUE,
 				new DtoTestObject(testIdentifier, "2", "3", 4, new int[] { 5, 6 }, 7), message -> {
-					message.setLongProperty(ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, asyncHop);
+					message.setObjectProperty(ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, asyncHop);
 					message.setLongProperty(AsyncHopsExceededRetryTest.TEST_IDENTIFIER_PROPERTY, testIdentifier);
 					return message;
 				});
@@ -270,16 +271,17 @@ public class AsyncHopsExceededRetryTest extends ContainerTestHelper {
 		final Double asyncHopsTotalBefore = this.getAsyncHopsTotal();
 		final Long asyncHopsExceededCountBefore = this.getAsyncHopsExceededCount();
 
-		// Sends two messages over the limit and one under it.
+		// Sends two messages over the limit, one under it and one without a hop.
 		this.sendWithAsyncHop(testIdentifier, maximumAsyncHops + 1);
 		this.sendWithAsyncHop(testIdentifier, maximumAsyncHops + 2);
 		this.sendWithAsyncHop(testIdentifier, 3L);
+		this.sendWithAsyncHop(testIdentifier, null);
 
 		// Only the messages over the limit are moved and counted as exceeded, all
-		// three record their hop.
-		this.assertCountSettles(() -> AsyncHopsExceededRetryTestListener.getProcessedCount(AsyncHopsExceededRetryTestListener.QUEUE_LISTENER), 1L);
+		// four record their hop (0 for the one without a hop).
+		this.assertCountSettles(() -> AsyncHopsExceededRetryTestListener.getProcessedCount(AsyncHopsExceededRetryTestListener.QUEUE_LISTENER), 2L);
 		this.assertCountSettles(this::getAsyncHopsExceededCount, asyncHopsExceededCountBefore + 2);
-		this.assertCountSettles(this::getAsyncHopsCount, asyncHopsCountBefore + 3);
+		this.assertCountSettles(this::getAsyncHopsCount, asyncHopsCountBefore + 4);
 		Assertions.assertEquals(2, this.countInExceededQueue(testIdentifier));
 		Assertions.assertEquals(asyncHopsTotalBefore + (maximumAsyncHops + 1) + (maximumAsyncHops + 2) + 3, this.getAsyncHopsTotal());
 		Assertions.assertTrue(this.getAsyncHopsSummary().max() >= (maximumAsyncHops + 2));

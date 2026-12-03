@@ -28,8 +28,8 @@ address of the received message, as in `jms.listener.messages.dropped` and `jms.
 
 | Metric | Type | Tags | Meaning |
 |---|---|---|---|
-| `jms.async.hops` | distribution summary | `destination` | Hop of each message that reaches the async hops check, as read from the message (`asyncHop`, 0 when absent), recorded before the check, so messages over the limit are included. Messages dropped by the [stale message filter](stale-message-filter.md) before the check are not recorded. Count, sum and max only (no histogram buckets or percentiles): 3 series per destination. A redelivered message is recorded again. |
-| `jms.async.hops.exceeded` | counter | `destination` | Messages over the limit moved to `async-hops/exceeded`, counted once the copy was sent (in a transacted session, before the session commits). |
+| `jms.async.hops` | distribution summary | `destination` | Hop of each delivery that reaches the async hops check, as read from the message (`asyncHop`, 0 when absent), recorded before the check, so messages over the limit are included. Messages dropped by the [stale message filter](stale-message-filter.md) before the check are not recorded. Count, sum and max only (no histogram buckets or percentiles): 3 series per destination. A redelivered message is recorded again. |
+| `jms.async.hops.exceeded` | counter | `destination` | Deliveries over the limit moved to `async-hops/exceeded`, counted once the copy was sent: in a transacted session that is before the commit, so a delivery rolled back afterwards is counted again when redelivered. |
 
 `max` of `jms.async.hops` close to `maximum-async-hops` shows chains about to be stopped; a
 growing `jms.async.hops.exceeded` shows chains that were. No metric is recorded without a meter

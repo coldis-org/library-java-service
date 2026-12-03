@@ -67,18 +67,20 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	public static final String STALE_CHECKED_MESSAGES_METRIC = "jms.stale.filter.checked";
 
 	/**
-	 * Async hop of the messages that reach the async hops check (tag:
+	 * Async hop of each delivery that reaches the async hops check (tag:
 	 * destination): the {@value #CURRENT_ASYNC_HOP_PARAMETER} property as read
 	 * from the message (0 when absent), recorded before the check, so messages
-	 * over the limit are included. Messages dropped by the stale message filter
-	 * before the check are not recorded. Count, sum and max only (no histogram
-	 * buckets or percentiles).
+	 * over the limit are included. A redelivered message is recorded again.
+	 * Messages dropped by the stale message filter before the check are not
+	 * recorded. Count, sum and max only (no histogram buckets or percentiles).
 	 */
 	public static final String ASYNC_HOPS_METRIC = "jms.async.hops";
 
 	/**
-	 * Messages over the maximum async hops moved to the async hops exceeded queue
-	 * (tag: destination), counted once the copy was sent.
+	 * Deliveries over the maximum async hops moved to the async hops exceeded
+	 * queue (tag: destination), counted once the copy was sent: in a transacted
+	 * session that is before the commit, so a delivery rolled back afterwards is
+	 * counted again when redelivered.
 	 */
 	public static final String ASYNC_HOPS_EXCEEDED_METRIC = "jms.async.hops.exceeded";
 
