@@ -31,11 +31,6 @@ public class CpuThrottlingReader {
 	private static final Logger LOGGER = LoggerFactory.getLogger(CpuThrottlingReader.class);
 
 	/**
-	 * Name of the statistics file.
-	 */
-	private static final String STATISTICS_FILE = "cpu.stat";
-
-	/**
 	 * Periods counter.
 	 */
 	private static final String PERIODS_COUNTER = "nr_periods";
@@ -132,7 +127,7 @@ public class CpuThrottlingReader {
 		Counters counters = null;
 		for (final String controller : List.of("", "cpu", "cpu,cpuacct")) {
 			final Path directory = (controller.isEmpty() ? this.cgroupRoot : this.cgroupRoot.resolve(controller));
-			counters = (counters == null ? CpuThrottlingReader.readCounters(directory.resolve(CpuThrottlingReader.STATISTICS_FILE)) : counters);
+			counters = (counters == null ? CpuThrottlingReader.readCounters(directory.resolve("cpu.stat")) : counters);
 		}
 		return counters;
 	}

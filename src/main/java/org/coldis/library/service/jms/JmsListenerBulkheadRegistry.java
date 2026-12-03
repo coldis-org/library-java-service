@@ -9,7 +9,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.function.LongSupplier;
 
 import org.apache.activemq.artemis.utils.CompositeAddress;
 import org.apache.commons.lang3.StringUtils;
@@ -139,11 +138,6 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	private final CpuThrottlingReader throttlingReader;
 
 	/**
-	 * Clock of the dynamic limits, in nanoseconds.
-	 */
-	private final LongSupplier nanoClock;
-
-	/**
 	 * Interval of the dynamic limit updates.
 	 */
 	private final Duration updateInterval;
@@ -159,8 +153,6 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 * @param  properties               Properties.
 	 * @param  meterRegistryProvider    Meter registry provider.
 	 * @param  throttlingReader         CPU throttling reader.
-	 * @param  nanoClock                Clock of the dynamic limits, in
-	 *                                      nanoseconds.
 	 * @param  updateInterval           Interval of the dynamic limit updates.
 	 * @throws IllegalArgumentException If the properties are invalid.
 	 */
@@ -168,27 +160,23 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 			final JmsListenerBulkheadProperties properties,
 			final ObjectProvider<MeterRegistry> meterRegistryProvider,
 			final CpuThrottlingReader throttlingReader,
-			final LongSupplier nanoClock,
 			final Duration updateInterval) {
 		this.properties = Objects.requireNonNull(properties);
 		this.meterRegistryProvider = meterRegistryProvider;
 		this.throttlingReader = Objects.requireNonNull(throttlingReader);
-		this.nanoClock = Objects.requireNonNull(nanoClock);
 		this.updateInterval = Objects.requireNonNull(updateInterval);
 		this.isEnabled = properties.getEnabled();
 		final Map<String, String> actualFactoryGroups = new HashMap<>();
 		if (this.isEnabled) {
 			JmsListenerBulkheadRegistry.validate(properties, actualFactoryGroups);
-			JmsListenerBulkheadRegistry.LOGGER.info("JMS listener bulkhead enabled: default group limit {} (dynamic on CPU throttling: {}), groups {}.",
-					properties.getActualMaxInFlight(), properties.getDynamic().getEnabled() && ((properties.getMaxInFlight() == null) || (properties.getMaxInFlight() <= 0)),
+			JmsListenerBulkheadRegistry.LOGGER.info("JMS listener bulkhead enabled: default group limit {}, groups {}.", properties.getActualMaxInFlight(),
 					properties.getGroups().keySet());
 		}
 		this.factoryGroups = Map.copyOf(actualFactoryGroups);
 	}
 
 	/**
-	 * Constructor: the process's cgroup, the system clock and updates every
-	 * second. Validates the properties when the bulkhead is enabled.
+	 * Constructor: the process's cgroup and updates every second. Validates the properties when the bulkhead is enabled.
 	 *
 	 * @param  properties               Properties.
 	 * @param  meterRegistryProvider    Meter registry provider.
@@ -196,7 +184,7 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 	 */
 	@Autowired
 	public JmsListenerBulkheadRegistry(final JmsListenerBulkheadProperties properties, final ObjectProvider<MeterRegistry> meterRegistryProvider) {
-		this(properties, meterRegistryProvider, new CpuThrottlingReader(CpuLimits.CGROUP_ROOT), System::nanoTime, JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
+		this(properties, meterRegistryProvider, new CpuThrottlingReader(CpuLimits.CGROUP_ROOT), JmsListenerBulkheadRegistry.DEFAULT_UPDATE_INTERVAL);
 	}
 
 	/**
@@ -481,7 +469,7 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 				reservation,
 				reservationProperties) -> reservedPermits.put(reservation, reservationProperties.getPermits()));
 		final JmsListenerBulkheadDynamicLimit dynamicLimit = new JmsListenerBulkheadDynamicLimit(group, groupProperties, this.throttlingReader,
-				CpuLimits.getDefault(), this.nanoClock);
+				CpuLimits.getDefault(), System::nanoTime);
 		final JmsListenerBulkhead bulkhead = new JmsListenerBulkhead(group, dynamicLimit, reservedPermits);
 		this.dynamicLimits.put(group, dynamicLimit);
 		this.registerGauges(bulkhead, dynamicLimit);

@@ -367,7 +367,7 @@ public class JmsListenerBulkheadRegistryTest {
 		final MeterRegistry meterRegistry = new SimpleMeterRegistry();
 		final StaticListableBeanFactory beanFactory = new StaticListableBeanFactory(Map.of("meterRegistry", meterRegistry));
 		final JmsListenerBulkheadRegistry registry = new JmsListenerBulkheadRegistry(properties, beanFactory.getBeanProvider(MeterRegistry.class),
-				new CpuThrottlingReader(cgroupRoot), System::nanoTime, Duration.ofMillis(10));
+				new CpuThrottlingReader(cgroupRoot), Duration.ofMillis(10));
 		final List<JmsListenerBulkheadPermit> permits = new ArrayList<>();
 		try {
 			final JmsListenerBulkhead bulkhead = registry.getBulkhead(JmsListenerBulkheadProperties.DEFAULT_GROUP);
