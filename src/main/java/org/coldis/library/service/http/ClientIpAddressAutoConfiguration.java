@@ -56,10 +56,10 @@ public class ClientIpAddressAutoConfiguration {
 	 *                                       split does not depend on the context's
 	 *                                       conversion service).
 	 * @param  clientIpAddressHeaderName          Client IP address header.
-	 * @param  validateTrustedProxyAddressRanges  If the trusted proxy ranges
+	 * @param  shouldValidateTrustedProxyAddressRanges If the trusted proxy ranges
 	 *                                                must be configured and
 	 *                                                non-public.
-	 * @param  rejectTrustedProxyAddresses        If resolved addresses in the
+	 * @param  shouldRejectTrustedProxyAddresses        If resolved addresses in the
 	 *                                                trusted proxy ranges are
 	 *                                                refused by default.
 	 * @return                                    The client IP address resolver.
@@ -76,14 +76,14 @@ public class ClientIpAddressAutoConfiguration {
 			@Value("${" + ClientIpAddressAutoConfiguration.HEADER_NAME_PROPERTY + ":" + ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME + "}")
 			final String clientIpAddressHeaderName,
 			@Value("${" + ClientIpAddressAutoConfiguration.VALIDATE_TRUSTED_PROXY_ADDRESS_RANGES_PROPERTY + ":false}")
-			final Boolean validateTrustedProxyAddressRanges,
+			final Boolean shouldValidateTrustedProxyAddressRanges,
 			@Value("${" + ClientIpAddressAutoConfiguration.REJECT_TRUSTED_PROXY_ADDRESSES_PROPERTY + ":false}")
-			final Boolean rejectTrustedProxyAddresses) {
+			final Boolean shouldRejectTrustedProxyAddresses) {
 		final List<String> trustedProxyAddressRangeList = (trustedProxyAddressRanges == null ? List.of()
 				: Arrays.asList(trustedProxyAddressRanges.split(",", -1)));
 		final ClientIpAddressResolver clientIpAddressResolver = new ClientIpAddressResolver(trustedProxyAddressRangeList, clientIpAddressHeaderName,
-				rejectTrustedProxyAddresses);
-		if (Boolean.TRUE.equals(validateTrustedProxyAddressRanges)) {
+				shouldRejectTrustedProxyAddresses);
+		if (Boolean.TRUE.equals(shouldValidateTrustedProxyAddressRanges)) {
 			clientIpAddressResolver.validateTrustedProxyAddressRanges();
 		}
 		ClientIpAddressResolver.setConfiguredClientIpAddressResolver(clientIpAddressResolver);

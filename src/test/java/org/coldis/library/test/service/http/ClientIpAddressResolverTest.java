@@ -315,7 +315,7 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 	@DisplayName("a resolved address in the trusted proxy ranges is refused when asked")
 	public void testRejectTrustedProxyAddresses() {
 		final ClientIpAddressResolver rejectingResolver = new ClientIpAddressResolver(List.of("10.0.0.0/8", "fd00::/8"), "X-Real-IP", true);
-		Assertions.assertTrue(rejectingResolver.getRejectTrustedProxyAddresses());
+		Assertions.assertTrue(rejectingResolver.isRejectingTrustedProxyAddresses());
 		// A trusted proxy without the header, with an invalid one, or with a proxy's
 		// address in it.
 		Assertions.assertNull(rejectingResolver.resolveClientIpAddress("10.0.0.1", null));
@@ -332,9 +332,12 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 		// The call decides over the default, both ways.
 		Assertions.assertEquals("10.0.0.1", rejectingResolver.resolveClientIpAddress("10.0.0.1", null, false));
 		final ClientIpAddressResolver defaultResolver = new ClientIpAddressResolver(List.of("10.0.0.0/8"), "X-Real-IP");
-		Assertions.assertFalse(defaultResolver.getRejectTrustedProxyAddresses());
+		Assertions.assertFalse(defaultResolver.isRejectingTrustedProxyAddresses());
 		Assertions.assertEquals("10.0.0.1", defaultResolver.resolveClientIpAddress("10.0.0.1", null));
 		Assertions.assertNull(defaultResolver.resolveClientIpAddress("10.0.0.1", null, true));
+		// A null choice in the call is the resolver's default.
+		Assertions.assertNull(rejectingResolver.resolveClientIpAddress("10.0.0.1", null, null));
+		Assertions.assertEquals("10.0.0.1", defaultResolver.resolveClientIpAddress("10.0.0.1", null, null));
 		Assertions.assertEquals("10.0.0.1", new ClientIpAddressResolver(List.of("10.0.0.0/8"), "X-Real-IP", null).resolveClientIpAddress("10.0.0.1", null));
 		// On a request.
 		final MockHttpServletRequest proxiedRequest = new MockHttpServletRequest("GET", "/any");
@@ -393,6 +396,20 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 			Assertions.assertTrue(publicRangeException.getMessage().contains(publicRange), publicRangeException::getMessage);
 			Assertions.assertFalse(publicRangeException.getMessage().contains("10.0.0.0/8"), publicRangeException::getMessage);
 		}
+		// Once validated, ranges set later are validated too, and a refused list
+		// leaves the ranges as they were; before, they are not.
+		final ClientIpAddressResolver validatedResolver = new ClientIpAddressResolver(List.of("10.0.0.0/8"), null);
+		validatedResolver.setTrustedProxyAddressRanges(List.of("0.0.0.0/0"));
+		Assertions.assertTrue(validatedResolver.isConnectionFromTrustedProxy("203.0.113.1"));
+		validatedResolver.setTrustedProxyAddressRanges(List.of("10.0.0.0/8"));
+		validatedResolver.validateTrustedProxyAddressRanges();
+		Assertions.assertThrows(IllegalStateException.class, () -> validatedResolver.setTrustedProxyAddressRanges(List.of("10.0.0.0/8", "0.0.0.0/0")));
+		Assertions.assertThrows(IllegalStateException.class, () -> validatedResolver.setTrustedProxyAddressRanges(List.of()));
+		Assertions.assertFalse(validatedResolver.isConnectionFromTrustedProxy("203.0.113.1"));
+		Assertions.assertTrue(validatedResolver.isConnectionFromTrustedProxy("10.0.0.1"));
+		validatedResolver.setTrustedProxyAddressRanges(List.of("192.168.0.0/16"));
+		Assertions.assertTrue(validatedResolver.isConnectionFromTrustedProxy("192.168.1.1"));
+		Assertions.assertFalse(validatedResolver.isConnectionFromTrustedProxy("10.0.0.1"));
 	}
 
 	/**
@@ -406,16 +423,21 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 	public void testValidationAndRejectionProperties() {
 		final WebApplicationContextRunner contextRunner = new WebApplicationContextRunner().withUserConfiguration(ClientIpAddressAutoConfiguration.class);
 		try {
-			contextRunner.run(context -> Assertions.assertFalse(context.getBean(ClientIpAddressResolver.class).getRejectTrustedProxyAddresses()));
+			contextRunner.run(context -> Assertions.assertFalse(context.getBean(ClientIpAddressResolver.class).isRejectingTrustedProxyAddresses()));
+			// A failed validation leaves the configured resolver as it was.
+			ClientIpAddressResolver.setConfiguredClientIpAddressResolver(this.clientIpAddressResolver);
 			contextRunner.withPropertyValues(ClientIpAddressAutoConfiguration.VALIDATE_TRUSTED_PROXY_ADDRESS_RANGES_PROPERTY + "=true").run(context -> {
 				final Throwable startupFailureCause = ExceptionUtils.getRootCause(context.getStartupFailure());
 				Assertions.assertInstanceOf(IllegalStateException.class, startupFailureCause);
+				Assertions.assertTrue(startupFailureCause.getMessage().contains("No trusted proxy address range"), startupFailureCause::getMessage);
+				Assertions.assertSame(this.clientIpAddressResolver, ClientIpAddressResolver.getConfiguredClientIpAddressResolver());
 			});
 			contextRunner.withPropertyValues(ClientIpAddressAutoConfiguration.VALIDATE_TRUSTED_PROXY_ADDRESS_RANGES_PROPERTY + "=true",
 					ClientIpAddressAutoConfiguration.TRUSTED_PROXY_ADDRESS_RANGES_PROPERTY + "=10.0.0.0/8,0.0.0.0/0").run(context -> {
 						final Throwable startupFailureCause = ExceptionUtils.getRootCause(context.getStartupFailure());
 						Assertions.assertInstanceOf(IllegalStateException.class, startupFailureCause);
 						Assertions.assertTrue(startupFailureCause.getMessage().contains("0.0.0.0/0"), startupFailureCause::getMessage);
+						Assertions.assertSame(this.clientIpAddressResolver, ClientIpAddressResolver.getConfiguredClientIpAddressResolver());
 					});
 			// A public range without validation still starts, as before.
 			contextRunner.withPropertyValues(ClientIpAddressAutoConfiguration.TRUSTED_PROXY_ADDRESS_RANGES_PROPERTY + "=0.0.0.0/0")
@@ -426,7 +448,7 @@ public class ClientIpAddressResolverTest extends ContainerTestHelper {
 							+ String.join(",", ClientIpAddressResolverTest.NON_PUBLIC_ADDRESS_RANGES),
 					ClientIpAddressAutoConfiguration.HEADER_NAME_PROPERTY + "=X-Real-IP").run(context -> {
 						final ClientIpAddressResolver configuredResolver = context.getBean(ClientIpAddressResolver.class);
-						Assertions.assertTrue(configuredResolver.getRejectTrustedProxyAddresses());
+						Assertions.assertTrue(configuredResolver.isRejectingTrustedProxyAddresses());
 						Assertions.assertNull(configuredResolver.resolveClientIpAddress("10.0.0.1", null));
 						Assertions.assertEquals("203.0.113.50", configuredResolver.resolveClientIpAddress("10.0.0.1", "203.0.113.50"));
 					});
