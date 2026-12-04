@@ -53,4 +53,21 @@ public class ClientIpAddressTestService {
 		return ClientIpAddressResolver.getConfiguredClientIpAddressResolver().resolveClientIpAddress(request);
 	}
 
+	/**
+	 * Resolves the client IP address of the request with the resolver bean,
+	 * refusing an address in the trusted proxy ranges.
+	 *
+	 * @param  request Request.
+	 * @return         The client IP address of the request, or {@code null} (an
+	 *                 empty body) if it is in the trusted proxy ranges.
+	 */
+	@RequestMapping(
+			path = "resolved-rejecting-trusted-proxy-addresses",
+			method = RequestMethod.GET
+	)
+	public String resolveClientIpAddressRejectingTrustedProxyAddresses(
+			final HttpServletRequest request) {
+		return this.clientIpAddressResolver.resolveClientIpAddress(request, true);
+	}
+
 }
