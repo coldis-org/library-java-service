@@ -4,7 +4,10 @@ import java.time.Duration;
 import java.util.stream.IntStream;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.http.CacheControl;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -18,8 +21,9 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
  * without a hash) is revalidated on every use by default. The choice is made by
  * the static resource handler on a file it found, so a missing hashed file is a
  * 404 without a cache header, and nothing served by a controller is affected.
- * Cookies set on the response by filters are not removed here: a shared cache in
- * front of the service must not store them.
+ * A cacheable response never carries a cookie: hashed static resources go
+ * through {@link HashedStaticResourceCookieFilter}, which drops every cookie
+ * any other filter sets on them.
  */
 @Configuration
 public class StaticResourceConfiguration implements WebMvcConfigurer {
@@ -33,6 +37,14 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 	 * Path pattern of every static resource.
 	 */
 	private static final String ALL_RESOURCES_PATH_PATTERN = "/**";
+
+	/**
+	 * Order of the cookie filter of hashed static resources: before every other
+	 * filter that may set a cookie (Spring Session's repository filter is at
+	 * {@code HIGHEST_PRECEDENCE + 50}), right after the request observation and
+	 * the request deadline.
+	 */
+	public static final int COOKIE_FILTER_ORDER = Ordered.HIGHEST_PRECEDENCE + 3;
 
 	/**
 	 * Environment variable to be used in the static resources.
@@ -116,6 +128,20 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 		final String fileNameSegment = "{hashedFileName:" + this.hashedFileNamePattern + "}";
 		return IntStream.rangeClosed(0, this.hashedMaximumDepth).mapToObj(depth -> "/" + "*/".repeat(depth) + fileNameSegment)
 				.toArray(String[]::new);
+	}
+
+	/**
+	 * Registers the filter that keeps cookies off hashed static resources (only
+	 * while they are cached for long).
+	 *
+	 * @return The filter registration.
+	 */
+	@Bean
+	public FilterRegistrationBean<HashedStaticResourceCookieFilter> hashedStaticResourceCookieFilter() {
+		final FilterRegistrationBean<HashedStaticResourceCookieFilter> registration = new FilterRegistrationBean<>(
+				new HashedStaticResourceCookieFilter(this.isHashedCacheEnabled() ? this.getHashedPathPatterns() : new String[] {}));
+		registration.setOrder(StaticResourceConfiguration.COOKIE_FILTER_ORDER);
+		return registration;
 	}
 
 	/**
