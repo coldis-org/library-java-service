@@ -33,6 +33,14 @@ import jakarta.servlet.http.HttpServletRequest;
  * ({@link InetAddress#getHostAddress()}), IPv4-mapped IPv6 addresses as IPv4.
  * With no trusted proxy ranges (the default), the header is never read.
  * <p>
+ * Optionally ({@link ClientIpAddressAutoConfiguration}), the resolver refuses
+ * an address that is itself in the trusted proxy ranges (a proxy's, never a
+ * client's: a trusted proxy that sent no header, or a header that is not an
+ * IP address), returning {@code null} instead, and checks at startup
+ * ({@link #validateTrustedProxyAddressRanges()}) that trusted proxy ranges are
+ * configured and are all non-public, so no connection from the internet is
+ * trusted.
+ * <p>
  * Every trusted proxy must append the address it received the connection from
  * to the header (as {@code X-Forwarded-For} is meant to be used), or set the
  * header itself, dropping what the client sent; otherwise the rightmost entry
@@ -76,6 +84,12 @@ public class ClientIpAddressResolver {
 	private final String clientIpAddressHeaderName;
 
 	/**
+	 * If a resolved address that is in the trusted proxy ranges is refused
+	 * ({@code null} instead) by default.
+	 */
+	private final Boolean rejectTrustedProxyAddresses;
+
+	/**
 	 * Parses the address ranges of the trusted proxies.
 	 *
 	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
@@ -95,14 +109,35 @@ public class ClientIpAddressResolver {
 	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
 	 *                                       (CIDR ranges or single addresses;
 	 *                                       blank entries are left out).
+	 * @param  clientIpAddressHeaderName   Client IP address header (the default
+	 *                                         one if blank).
+	 * @param  rejectTrustedProxyAddresses If a resolved address in the trusted
+	 *                                         proxy ranges is refused
+	 *                                         ({@code null} instead) by default.
+	 * @throws IllegalArgumentException    If a range is not valid.
+	 */
+	public ClientIpAddressResolver(
+			final List<String> trustedProxyAddressRanges,
+			final String clientIpAddressHeaderName,
+			final Boolean rejectTrustedProxyAddresses) {
+		this.trustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
+		this.clientIpAddressHeaderName = (StringUtils.isBlank(clientIpAddressHeaderName) ? ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME
+				: clientIpAddressHeaderName.strip());
+		this.rejectTrustedProxyAddresses = Boolean.TRUE.equals(rejectTrustedProxyAddresses);
+	}
+
+	/**
+	 * Resolver that returns addresses in the trusted proxy ranges.
+	 *
+	 * @param  trustedProxyAddressRanges Address ranges of the trusted proxies
+	 *                                       (CIDR ranges or single addresses;
+	 *                                       blank entries are left out).
 	 * @param  clientIpAddressHeaderName Client IP address header (the default
 	 *                                       one if blank).
 	 * @throws IllegalArgumentException  If a range is not valid.
 	 */
 	public ClientIpAddressResolver(final List<String> trustedProxyAddressRanges, final String clientIpAddressHeaderName) {
-		this.trustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
-		this.clientIpAddressHeaderName = (StringUtils.isBlank(clientIpAddressHeaderName) ? ClientIpAddressResolver.DEFAULT_CLIENT_IP_ADDRESS_HEADER_NAME
-				: clientIpAddressHeaderName.strip());
+		this(trustedProxyAddressRanges, clientIpAddressHeaderName, false);
 	}
 
 	/**
@@ -150,6 +185,40 @@ public class ClientIpAddressResolver {
 	}
 
 	/**
+	 * Gets if a resolved address in the trusted proxy ranges is refused
+	 * ({@code null} instead) by default.
+	 *
+	 * @return If a resolved address in the trusted proxy ranges is refused by
+	 *         default.
+	 */
+	public Boolean getRejectTrustedProxyAddresses() {
+		return this.rejectTrustedProxyAddresses;
+	}
+
+	/**
+	 * Checks that trusted proxy ranges are configured and that every one is
+	 * non-public ({@link IpAddressRange#isNonPublic()}: inside a private,
+	 * loopback, link-local or IPv6 unique local block), so no connection from the
+	 * internet is trusted. Ranges set later
+	 * ({@link #setTrustedProxyAddressRanges(List)}) are not checked.
+	 *
+	 * @throws IllegalStateException If no range is configured, or a range is
+	 *                                   not non-public (the message names it).
+	 */
+	public void validateTrustedProxyAddressRanges() {
+		final List<IpAddressRange> currentTrustedProxyAddressRanges = this.trustedProxyAddressRanges;
+		if (currentTrustedProxyAddressRanges.isEmpty()) {
+			throw new IllegalStateException("No trusted proxy address range is configured.");
+		}
+		final List<String> publicTrustedProxyAddressRanges = currentTrustedProxyAddressRanges.stream()
+				.filter(trustedProxyAddressRange -> !trustedProxyAddressRange.isNonPublic()).map(IpAddressRange::toString).toList();
+		if (!publicTrustedProxyAddressRanges.isEmpty()) {
+			throw new IllegalStateException(
+					"Trusted proxy address ranges must be inside a private, loopback, link-local or unique local block: " + publicTrustedProxyAddressRanges);
+		}
+	}
+
+	/**
 	 * If an address is in a trusted proxy range.
 	 *
 	 * @param  address Address.
@@ -172,6 +241,18 @@ public class ClientIpAddressResolver {
 	public boolean isConnectionFromTrustedProxy(
 			final String connectionRemoteAddress) {
 		return this.isTrustedProxyAddress(IpAddressHelper.parseIpAddressLiteral(connectionRemoteAddress));
+	}
+
+	/**
+	 * If the connection of a request comes from a trusted proxy (its remote
+	 * address is in a trusted proxy range).
+	 *
+	 * @param  request Request.
+	 * @return         If the connection of the request comes from a trusted proxy.
+	 */
+	public boolean isRequestFromTrustedProxy(
+			final HttpServletRequest request) {
+		return this.isConnectionFromTrustedProxy(request.getRemoteAddr());
 	}
 
 	/**
@@ -212,17 +293,23 @@ public class ClientIpAddressResolver {
 	 * @param  clientIpAddressHeaderValue Client IP address header (all its values
 	 *                                        joined by commas; may be
 	 *                                        {@code null}).
-	 * @return                            The client IP address (normalized), or
-	 *                                    {@code null} if the connection address
-	 *                                    is blank. A connection address that is
-	 *                                    not an IP address literal (which comes
-	 *                                    from the server, not the client) is
-	 *                                    returned as it is, and the header is
-	 *                                    ignored.
+	 * @param  rejectTrustedProxyAddresses If a resolved address in the trusted
+	 *                                        proxy ranges is refused
+	 *                                        ({@code null} instead).
+	 * @return                             The client IP address (normalized), or
+	 *                                     {@code null} if the connection address
+	 *                                     is blank, or if the resolved address is
+	 *                                     in the trusted proxy ranges and
+	 *                                     trusted proxy addresses are refused. A
+	 *                                     connection address that is not an IP
+	 *                                     address literal (which comes from the
+	 *                                     server, not the client) is returned as
+	 *                                     it is, and the header is ignored.
 	 */
 	public String resolveClientIpAddress(
 			final String connectionRemoteAddress,
-			final String clientIpAddressHeaderValue) {
+			final String clientIpAddressHeaderValue,
+			final Boolean rejectTrustedProxyAddresses) {
 		String resolvedClientIpAddress = null;
 		if (StringUtils.isNotBlank(connectionRemoteAddress)) {
 			final InetAddress connectionAddress = IpAddressHelper.parseIpAddressLiteral(connectionRemoteAddress);
@@ -234,9 +321,32 @@ public class ClientIpAddressResolver {
 				if (this.isTrustedProxyAddress(connectionAddress) && StringUtils.isNotBlank(clientIpAddressHeaderValue)) {
 					resolvedClientIpAddress = this.resolveClientIpAddressFromHeader(resolvedClientIpAddress, clientIpAddressHeaderValue);
 				}
+				if (Boolean.TRUE.equals(rejectTrustedProxyAddresses) && this.isConnectionFromTrustedProxy(resolvedClientIpAddress)) {
+					ClientIpAddressResolver.LOGGER.debug("Resolved client IP address is in the trusted proxy ranges (no valid {} from the trusted proxy): refused.",
+							this.clientIpAddressHeaderName);
+					resolvedClientIpAddress = null;
+				}
 			}
 		}
 		return resolvedClientIpAddress;
+	}
+
+	/**
+	 * Resolves the IP address of the client (see the class description),
+	 * refusing an address in the trusted proxy ranges only if the resolver does
+	 * so by default ({@link #getRejectTrustedProxyAddresses()}).
+	 *
+	 * @param  connectionRemoteAddress    Remote address of the connection.
+	 * @param  clientIpAddressHeaderValue Client IP address header (all its values
+	 *                                        joined by commas; may be
+	 *                                        {@code null}).
+	 * @return                            The client IP address (see
+	 *                                    {@link #resolveClientIpAddress(String, String, Boolean)}).
+	 */
+	public String resolveClientIpAddress(
+			final String connectionRemoteAddress,
+			final String clientIpAddressHeaderValue) {
+		return this.resolveClientIpAddress(connectionRemoteAddress, clientIpAddressHeaderValue, this.rejectTrustedProxyAddresses);
 	}
 
 	/**
@@ -244,12 +354,20 @@ public class ClientIpAddressResolver {
 	 * description). The header is read only when the connection comes from a
 	 * trusted proxy.
 	 *
-	 * @param  request Request.
-	 * @return         The client IP address (normalized), or {@code null} if the
-	 *                 request has no remote address.
+	 * @param  request                     Request.
+	 * @param  rejectTrustedProxyAddresses If a resolved address in the trusted
+	 *                                         proxy ranges is refused
+	 *                                         ({@code null} instead).
+	 * @return                             The client IP address (normalized), or
+	 *                                     {@code null} if the request has no
+	 *                                     remote address, or if the resolved
+	 *                                     address is in the trusted proxy ranges
+	 *                                     and trusted proxy addresses are
+	 *                                     refused.
 	 */
 	public String resolveClientIpAddress(
-			final HttpServletRequest request) {
+			final HttpServletRequest request,
+			final Boolean rejectTrustedProxyAddresses) {
 		final String connectionRemoteAddress = request.getRemoteAddr();
 		String clientIpAddressHeaderValue = null;
 		// Only saves reading the header of an untrusted connection: the resolution
@@ -258,7 +376,25 @@ public class ClientIpAddressResolver {
 			final Enumeration<String> clientIpAddressHeaderValues = request.getHeaders(this.clientIpAddressHeaderName);
 			clientIpAddressHeaderValue = (clientIpAddressHeaderValues == null ? null : String.join(",", Collections.list(clientIpAddressHeaderValues)));
 		}
-		return this.resolveClientIpAddress(connectionRemoteAddress, clientIpAddressHeaderValue);
+		else if (ClientIpAddressResolver.LOGGER.isDebugEnabled() && (request.getHeader(this.clientIpAddressHeaderName) != null)) {
+			ClientIpAddressResolver.LOGGER.debug("Client IP address header {} from a connection outside the trusted proxy ranges is ignored.",
+					this.clientIpAddressHeaderName);
+		}
+		return this.resolveClientIpAddress(connectionRemoteAddress, clientIpAddressHeaderValue, rejectTrustedProxyAddresses);
+	}
+
+	/**
+	 * Resolves the IP address of the client of a request (see the class
+	 * description), refusing an address in the trusted proxy ranges only if the
+	 * resolver does so by default ({@link #getRejectTrustedProxyAddresses()}).
+	 *
+	 * @param  request Request.
+	 * @return         The client IP address (see
+	 *                 {@link #resolveClientIpAddress(HttpServletRequest, Boolean)}).
+	 */
+	public String resolveClientIpAddress(
+			final HttpServletRequest request) {
+		return this.resolveClientIpAddress(request, this.rejectTrustedProxyAddresses);
 	}
 
 }
