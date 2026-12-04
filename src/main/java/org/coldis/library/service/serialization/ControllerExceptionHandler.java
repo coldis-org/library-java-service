@@ -28,6 +28,8 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
@@ -50,6 +52,11 @@ public class ControllerExceptionHandler {
 	 * Unexpected error message code.
 	 */
 	public static final String UNEXPECTED_ERROR_CODE = "error.unexpected";
+
+	/**
+	 * Not found error code.
+	 */
+	public static final String NOT_FOUND_ERROR_CODE = "error.not-found";
 
 	/**
 	 * Generic unexpected error content, used when the message service has no
@@ -352,6 +359,22 @@ public class ControllerExceptionHandler {
 				new LinkedMultiValueMap<>(
 						Map.of(HttpHeaders.RETRY_AFTER, List.of(exception.getRetryIn() == null ? "-1" : Objects.toString(exception.getRetryIn().toSeconds())))),
 				HttpStatus.valueOf(exception.getStatusCode()));
+	}
+
+	/**
+	 * Processes requests nothing serves (no handler, or a missing static file):
+	 * 404, not an unexpected error, so a proxy can try another instance and nothing
+	 * caches the miss as a server error.
+	 *
+	 * @param  exception The exception to be processed.
+	 * @return           Response with the not found message.
+	 */
+	@ExceptionHandler({ NoResourceFoundException.class, NoHandlerFoundException.class })
+	public ResponseEntity<SimpleMessage[]> processNotFoundException(
+			final Exception exception) {
+		ControllerExceptionHandler.LOGGER.debug("Not found returned.", exception);
+		return new ResponseEntity<>(new SimpleMessage[] { this.enrichMessage(new SimpleMessage(ControllerExceptionHandler.NOT_FOUND_ERROR_CODE, "Not found.")) },
+				HttpStatus.NOT_FOUND);
 	}
 
 	/**

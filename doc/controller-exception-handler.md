@@ -3,13 +3,15 @@
 `ControllerExceptionHandler` (`service/serialization`) turns exceptions thrown by controllers into
 `SimpleMessage[]` responses with a `Retry-After` header. It handles every `Throwable`, so Spring
 MVC's own request errors (unreadable or mismatched JSON bodies, unsupported media types, argument
-type mismatches, unknown methods) reach it too and are answered by the unexpected error handler.
+type mismatches, unknown methods) reach it too and are answered by the unexpected error handler,
+except a request nothing serves (no handler, or a missing static file), which is a 404.
 
 | Exception | Status | Message |
 |-----------|--------|---------|
 | `ConstraintViolationException` | 400 | One message per violation, field-level, localized by code |
 | `BusinessException` | the exception's | The exception's messages, localized by code |
 | `IntegrationException` | the exception's | The exception's internal message, localized by code |
+| `NoResourceFoundException`, `NoHandlerFoundException` | 404 | Code `error.not-found`, logged at debug. A missing hashed bundle during a rolling deploy shows up only in 404 counts |
 | any other `Throwable` | 500 | Code `error.unexpected`, the exception message as content |
 
 ## Hiding exception details
