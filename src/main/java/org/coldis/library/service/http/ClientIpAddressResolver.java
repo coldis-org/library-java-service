@@ -83,7 +83,7 @@ public class ClientIpAddressResolver {
 	 * ({@link #validateTrustedProxyAddressRanges()}): ranges set later are
 	 * validated too.
 	 */
-	private volatile Boolean trustedProxyAddressRangesValidated = false;
+	private volatile Boolean areTrustedProxyAddressRangesValidated = false;
 
 	/**
 	 * Client IP address header.
@@ -201,7 +201,7 @@ public class ClientIpAddressResolver {
 	public synchronized void setTrustedProxyAddressRanges(
 			final List<String> trustedProxyAddressRanges) {
 		final List<IpAddressRange> parsedTrustedProxyAddressRanges = ClientIpAddressResolver.parseTrustedProxyAddressRanges(trustedProxyAddressRanges);
-		if (this.trustedProxyAddressRangesValidated) {
+		if (this.areTrustedProxyAddressRangesValidated) {
 			ClientIpAddressResolver.checkTrustedProxyAddressRanges(parsedTrustedProxyAddressRanges);
 		}
 		this.trustedProxyAddressRanges = parsedTrustedProxyAddressRanges;
@@ -239,7 +239,7 @@ public class ClientIpAddressResolver {
 	 */
 	public synchronized void validateTrustedProxyAddressRanges() {
 		ClientIpAddressResolver.checkTrustedProxyAddressRanges(this.trustedProxyAddressRanges);
-		this.trustedProxyAddressRangesValidated = true;
+		this.areTrustedProxyAddressRangesValidated = true;
 	}
 
 	/**
@@ -349,7 +349,7 @@ public class ClientIpAddressResolver {
 				}
 				final Boolean shouldRejectTrustedProxyAddressesInCall = (shouldRejectTrustedProxyAddresses == null ? this.shouldRejectTrustedProxyAddresses
 						: shouldRejectTrustedProxyAddresses);
-				if (shouldRejectTrustedProxyAddressesInCall && this.isTrustedProxyAddress(resolvedAddress)) {
+				if (Boolean.TRUE.equals(shouldRejectTrustedProxyAddressesInCall) && this.isTrustedProxyAddress(resolvedAddress)) {
 					ClientIpAddressResolver.LOGGER.debug(
 							"Resolved client IP address is itself in the trusted proxy ranges (no {}, one that is not an IP address, or only proxy addresses): refused.",
 							this.clientIpAddressHeaderName);
