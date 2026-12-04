@@ -5,9 +5,8 @@ import java.util.Arrays;
 import java.util.List;
 
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.server.PathContainer;
 import org.springframework.web.filter.GenericFilterBean;
-import org.springframework.web.util.UrlPathHelper;
+import org.springframework.web.util.ServletRequestPathUtils;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 
@@ -17,6 +16,8 @@ import jakarta.servlet.ServletRequest;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequestWrapper;
+import jakarta.servlet.http.HttpSession;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.servlet.http.HttpServletResponseWrapper;
 
@@ -30,11 +31,15 @@ import jakarta.servlet.http.HttpServletResponseWrapper;
  * Session's included, so they all write through it. Cookies dropped here are
  * lost on purpose (an anonymous id issued on a bundle request is issued again
  * on the next page). Work behind a cookie still happens (a session created on
- * a static request is still stored); only the header is dropped. The path is
- * the one the handler mapping matches (within the dispatcher servlet's
- * mapping), and the filter runs on every dispatch (forward and error included),
- * so cookies set while a forward or error dispatch runs are dropped too;
- * wrapping twice is harmless. A cookie set before a forward into a hashed file
+ * a static request is still stored); only the header is dropped. The request
+ * is wrapped too, so nothing on a hashed request creates a session
+ * ({@code getSession()} and {@code getSession(true)} only return an existing
+ * one): the container writes its own session cookie straight to the connector
+ * response, past any wrapper. The path is the one the handler mapping parses
+ * and matches, and the filter runs on every dispatch (forward and error included),
+ * so cookies set while a forward to a hashed file runs are dropped too
+ * (wrapping twice is harmless); an error dispatch is matched on the error page
+ * path, so it relies on the wrappers of the original request. A cookie set before a forward into a hashed file
  * (on the forwarding request's own dispatch) cannot be removed: the servlet API
  * has no header removal (Tomcat ignores a null value), so hashed files must be
  * reached directly, never by a forward.
@@ -42,9 +47,33 @@ import jakarta.servlet.http.HttpServletResponseWrapper;
 public class HashedStaticResourceCookieFilter extends GenericFilterBean {
 
 	/**
-	 * Path helper (the handler mapping's lookup path).
+	 * Request that never creates a session.
 	 */
-	private static final UrlPathHelper URL_PATH_HELPER = new UrlPathHelper();
+	private static class SessionlessRequest extends HttpServletRequestWrapper {
+
+		/**
+		 * Creates the request.
+		 *
+		 * @param request Request to be wrapped.
+		 */
+		SessionlessRequest(final HttpServletRequest request) {
+			super(request);
+		}
+
+		/** Gets the existing session only. */
+		@Override
+		public HttpSession getSession() {
+			return super.getSession(false);
+		}
+
+		/** Gets the existing session only. */
+		@Override
+		public HttpSession getSession(
+				final boolean create) {
+			return super.getSession(false);
+		}
+
+	}
 
 	/**
 	 * Response that drops every cookie.
@@ -123,8 +152,8 @@ public class HashedStaticResourceCookieFilter extends GenericFilterBean {
 	 */
 	private boolean isHashedStaticResource(
 			final HttpServletRequest request) {
-		final PathContainer path = PathContainer.parsePath(HashedStaticResourceCookieFilter.URL_PATH_HELPER.getLookupPathForRequest(request));
-		return this.hashedPathPatterns.stream().anyMatch(pattern -> pattern.matches(path));
+		return this.hashedPathPatterns.stream()
+				.anyMatch(pattern -> pattern.matches(ServletRequestPathUtils.parseAndCache(request).pathWithinApplication()));
 	}
 
 	/** Wraps the response of hashed static resources so it carries no cookie. */
@@ -133,9 +162,10 @@ public class HashedStaticResourceCookieFilter extends GenericFilterBean {
 			final ServletRequest request,
 			final ServletResponse response,
 			final FilterChain filterChain) throws IOException, ServletException {
-		filterChain.doFilter(request,
-				(request instanceof final HttpServletRequest httpRequest) && (response instanceof final HttpServletResponse httpResponse)
-						&& this.isHashedStaticResource(httpRequest) ? new CookieDroppingResponse(httpResponse) : response);
+		final boolean isHashed = (request instanceof final HttpServletRequest httpRequest) && (response instanceof HttpServletResponse)
+				&& this.isHashedStaticResource(httpRequest);
+		filterChain.doFilter(isHashed ? new SessionlessRequest((HttpServletRequest) request) : request,
+				isHashed ? new CookieDroppingResponse((HttpServletResponse) response) : response);
 	}
 
 }

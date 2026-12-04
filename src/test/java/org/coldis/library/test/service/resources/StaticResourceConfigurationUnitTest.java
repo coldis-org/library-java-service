@@ -84,4 +84,19 @@ public class StaticResourceConfigurationUnitTest {
 		Assertions.assertTrue(exception.getMessage().contains("hashed.maximum-depth"), exception.getMessage());
 	}
 
+	/**
+	 * Startup validation refuses a negative depth even with the hashed cache off,
+	 * and a file name pattern with a capturing group.
+	 */
+	@Test
+	@DisplayName("Startup validation refuses invalid configuration")
+	public void testValidate() {
+		Assertions.assertThrows(IllegalArgumentException.class, () -> this.createConfiguration(Duration.ZERO, Duration.ZERO, -1).validate());
+		final StaticResourceConfiguration capturing = this.createConfiguration(Duration.ZERO, Duration.ofDays(365), 4);
+		ReflectionTestUtils.setField(capturing, "hashedFileNamePattern", "[0-9a-f]{16,}\\.(js|css)");
+		final IllegalArgumentException exception = Assertions.assertThrows(IllegalArgumentException.class, capturing::validate);
+		Assertions.assertTrue(exception.getMessage().contains("hashed.file-name"), exception.getMessage());
+		this.createConfiguration(Duration.ZERO, Duration.ofDays(365), 4).validate();
+	}
+
 }

@@ -2,6 +2,7 @@ package org.coldis.library.service.resources;
 
 import java.time.Duration;
 import java.util.EnumSet;
+import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -72,7 +73,7 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 
 	/**
 	 * Regular expression the whole file name (last path segment) of a hashed
-	 * static resource matches.
+	 * static resource matches. Only non-capturing groups ({@code (?:...)}).
 	 */
 	@Value("${org.coldis.configuration.resources.static.hashed.file-name}")
 	private String hashedFileNamePattern;
@@ -136,10 +137,18 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 
 	/**
 	 * Validates the configuration at startup, whether the hashed cache is on or
-	 * not (a negative maximum depth fails naming the property).
+	 * not: a negative maximum depth, or a file name pattern with a capturing
+	 * group (the path pattern would fail on every request), fails naming the
+	 * property.
+	 *
+	 * @throws IllegalArgumentException If the configuration is invalid.
 	 */
 	@PostConstruct
 	public void validate() {
+		if (Pattern.compile(this.hashedFileNamePattern).matcher("").groupCount() != 0) {
+			throw new IllegalArgumentException(
+					"org.coldis.configuration.resources.static.hashed.file-name must only have non-capturing groups: " + this.hashedFileNamePattern);
+		}
 		this.getHashedPathPatterns();
 	}
 

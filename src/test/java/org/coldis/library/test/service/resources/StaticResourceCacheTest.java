@@ -123,6 +123,8 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 	public void testHashedFilesArePublicAndImmutable() throws Exception {
 		this.assertServedWith("/js/application.0123456789abcdef0123.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 		this.assertServedWith("/0123456789abcdef0123.woff2", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
+		// Exactly 16 hex characters.
+		this.assertServedWith("/js/app.0123456789abcdef.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 		this.assertServedWith("/js/chunks/deep/12.abcdef0123456789abcd.chunk.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 		// Exactly at the maximum depth (4 folders).
 		this.assertServedWith("/js/chunks/deep/deeper/56.abcdef0123456789abcd.chunk.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
@@ -139,6 +141,10 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 	public void testOtherFilesAreRevalidated() throws Exception {
 		this.assertServedWith("/page.html", StaticResourceCacheTest.OTHER_CACHE_CONTROL);
 		this.assertServedWith("/js/plain.js", StaticResourceCacheTest.OTHER_CACHE_CONTROL);
+		// Hash shorter than 16 hex characters, and a hashed name with a
+		// non-static extension.
+		this.assertServedWith("/js/app.0123456789abcde.js", StaticResourceCacheTest.OTHER_CACHE_CONTROL);
+		this.assertServedWith("/page.0123456789abcdef0123.html", StaticResourceCacheTest.OTHER_CACHE_CONTROL);
 		this.assertServedWith("/js/chunks/deep/deeper/deepest/34.abcdef0123456789abcd.chunk.js", StaticResourceCacheTest.OTHER_CACHE_CONTROL);
 	}
 

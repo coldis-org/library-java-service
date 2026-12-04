@@ -5,6 +5,7 @@ import java.io.IOException;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -16,7 +17,9 @@ import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Test filter that sets cookies in every way a filter can (as session,
- * analytics and log filters do), after the library's cookie filter. Part of the
+ * analytics and log filters do), and asks for a new container session (whose
+ * cookie the container writes itself), at Spring Session's repository filter
+ * order, after the library's cookie filter. Part of the
  * shared test context, so no test class splits it; it only acts on requests
  * carrying {@value #HEADER}, so other tests never see its cookies.
  */
@@ -46,11 +49,14 @@ public class CookieSettingTestFilterConfiguration {
 					response.addCookie(new Cookie("added", "value"));
 					response.addHeader(HttpHeaders.SET_COOKIE, "header=value");
 					response.setHeader("set-cookie", "lowercase=value");
+					request.getSession(true);
 				}
 				filterChain.doFilter(request, response);
 			}
 		});
-		registration.setOrder(0);
+		// Spring Session's repository filter order: the library's cookie filter must
+		// run before it.
+		registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 50);
 		return registration;
 	}
 
