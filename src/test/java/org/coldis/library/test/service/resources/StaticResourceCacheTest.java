@@ -1,6 +1,5 @@
 package org.coldis.library.test.service.resources;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,21 +18,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.web.servlet.FilterRegistrationBean;
-import org.springframework.context.annotation.Bean;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
-import org.springframework.web.filter.OncePerRequestFilter;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.ServletException;
-import jakarta.servlet.http.Cookie;
-import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
 
 /**
  * Cache headers of static resources on the running server, with the library
@@ -46,39 +35,6 @@ import jakarta.servlet.http.HttpServletResponse;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @DisplayName("Static resource cache")
 public class StaticResourceCacheTest extends ContainerTestHelper {
-
-	/**
-	 * Filter that sets cookies on every response, in every way a filter can (as
-	 * session, analytics and log filters do), after the library's cookie filter.
-	 */
-	@TestConfiguration
-	public static class CookieSettingFilterConfiguration {
-
-		/**
-		 * Registers the cookie setting filter.
-		 *
-		 * @return The filter registration.
-		 */
-		@Bean
-		public FilterRegistrationBean<OncePerRequestFilter> cookieSettingTestFilter() {
-			final FilterRegistrationBean<OncePerRequestFilter> registration = new FilterRegistrationBean<>(new OncePerRequestFilter() {
-
-				@Override
-				protected void doFilterInternal(
-						final HttpServletRequest request,
-						final HttpServletResponse response,
-						final FilterChain filterChain) throws ServletException, IOException {
-					response.addCookie(new Cookie("added", "value"));
-					response.addHeader(HttpHeaders.SET_COOKIE, "header=value");
-					response.setHeader("set-cookie", "lowercase=value");
-					filterChain.doFilter(request, response);
-				}
-			});
-			registration.setOrder(0);
-			return registration;
-		}
-
-	}
 
 	/**
 	 * HTTP client of the tests.
@@ -117,7 +73,8 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 	 */
 	private HttpResponse<String> get(
 			final String path) throws Exception {
-		final HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + this.port + path)).timeout(Duration.ofSeconds(10)).GET()
+		final HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + this.port + path)).timeout(Duration.ofSeconds(10))
+				.header(CookieSettingTestFilterConfiguration.HEADER, "true").GET()
 				.build();
 		return StaticResourceCacheTest.HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
 	}

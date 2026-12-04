@@ -1,6 +1,7 @@
 package org.coldis.library.service.resources;
 
 import java.time.Duration;
+import java.util.EnumSet;
 import java.util.stream.IntStream;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -8,6 +9,9 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.Ordered;
+
+import jakarta.annotation.PostConstruct;
+import jakarta.servlet.DispatcherType;
 import org.springframework.http.CacheControl;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -131,6 +135,15 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 	}
 
 	/**
+	 * Validates the configuration at startup, whether the hashed cache is on or
+	 * not (a negative maximum depth fails naming the property).
+	 */
+	@PostConstruct
+	public void validate() {
+		this.getHashedPathPatterns();
+	}
+
+	/**
 	 * Registers the filter that keeps cookies off hashed static resources (only
 	 * while they are cached for long).
 	 *
@@ -141,6 +154,7 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 		final FilterRegistrationBean<HashedStaticResourceCookieFilter> registration = new FilterRegistrationBean<>(
 				new HashedStaticResourceCookieFilter(this.isHashedCacheEnabled() ? this.getHashedPathPatterns() : new String[] {}));
 		registration.setOrder(StaticResourceConfiguration.COOKIE_FILTER_ORDER);
+		registration.setDispatcherTypes(EnumSet.allOf(DispatcherType.class));
 		return registration;
 	}
 

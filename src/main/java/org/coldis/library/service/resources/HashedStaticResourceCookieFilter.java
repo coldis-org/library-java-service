@@ -6,12 +6,15 @@ import java.util.List;
 
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.server.PathContainer;
-import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.filter.GenericFilterBean;
+import org.springframework.web.util.UrlPathHelper;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
 
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -27,9 +30,21 @@ import jakarta.servlet.http.HttpServletResponseWrapper;
  * Session's included, so they all write through it. Cookies dropped here are
  * lost on purpose (an anonymous id issued on a bundle request is issued again
  * on the next page). Work behind a cookie still happens (a session created on
- * a static request is still stored); only the header is dropped.
+ * a static request is still stored); only the header is dropped. The path is
+ * the one the handler mapping matches (within the dispatcher servlet's
+ * mapping), and the filter runs on every dispatch (forward and error included),
+ * so cookies set while a forward or error dispatch runs are dropped too;
+ * wrapping twice is harmless. A cookie set before a forward into a hashed file
+ * (on the forwarding request's own dispatch) cannot be removed: the servlet API
+ * has no header removal (Tomcat ignores a null value), so hashed files must be
+ * reached directly, never by a forward.
  */
-public class HashedStaticResourceCookieFilter extends OncePerRequestFilter {
+public class HashedStaticResourceCookieFilter extends GenericFilterBean {
+
+	/**
+	 * Path helper (the handler mapping's lookup path).
+	 */
+	private static final UrlPathHelper URL_PATH_HELPER = new UrlPathHelper();
 
 	/**
 	 * Response that drops every cookie.
@@ -108,17 +123,19 @@ public class HashedStaticResourceCookieFilter extends OncePerRequestFilter {
 	 */
 	private boolean isHashedStaticResource(
 			final HttpServletRequest request) {
-		final PathContainer path = PathContainer.parsePath(request.getRequestURI().substring(request.getContextPath().length()));
+		final PathContainer path = PathContainer.parsePath(HashedStaticResourceCookieFilter.URL_PATH_HELPER.getLookupPathForRequest(request));
 		return this.hashedPathPatterns.stream().anyMatch(pattern -> pattern.matches(path));
 	}
 
 	/** Wraps the response of hashed static resources so it carries no cookie. */
 	@Override
-	protected void doFilterInternal(
-			final HttpServletRequest request,
-			final HttpServletResponse response,
-			final FilterChain filterChain) throws ServletException, IOException {
-		filterChain.doFilter(request, this.isHashedStaticResource(request) ? new CookieDroppingResponse(response) : response);
+	public void doFilter(
+			final ServletRequest request,
+			final ServletResponse response,
+			final FilterChain filterChain) throws IOException, ServletException {
+		filterChain.doFilter(request,
+				(request instanceof final HttpServletRequest httpRequest) && (response instanceof final HttpServletResponse httpResponse)
+						&& this.isHashedStaticResource(httpRequest) ? new CookieDroppingResponse(httpResponse) : response);
 	}
 
 }
