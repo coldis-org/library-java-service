@@ -105,9 +105,14 @@ public class StaticResourceConfiguration implements WebMvcConfigurer {
 	 * the root and under each folder level up to the maximum depth (a path pattern
 	 * cannot have a regular expression after {@code **}).
 	 *
-	 * @return The path patterns of hashed static resources.
+	 * @return                          The path patterns of hashed static resources.
+	 * @throws IllegalArgumentException If the maximum depth is negative.
 	 */
 	public String[] getHashedPathPatterns() {
+		if (this.hashedMaximumDepth < 0) {
+			throw new IllegalArgumentException(
+					"org.coldis.configuration.resources.static.hashed.maximum-depth must not be negative: " + this.hashedMaximumDepth);
+		}
 		final String fileNameSegment = "{hashedFileName:" + this.hashedFileNamePattern + "}";
 		return IntStream.rangeClosed(0, this.hashedMaximumDepth).mapToObj(depth -> "/" + "*/".repeat(depth) + fileNameSegment)
 				.toArray(String[]::new);

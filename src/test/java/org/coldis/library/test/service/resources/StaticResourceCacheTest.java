@@ -7,6 +7,8 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
 
+import org.coldis.library.model.SimpleMessage;
+import org.coldis.library.service.serialization.ControllerExceptionHandler;
 import org.coldis.library.test.StartTestWithContainerExtension;
 import org.coldis.library.test.TestWithContainer;
 import org.coldis.library.test.service.ContainerTestHelper;
@@ -14,10 +16,13 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 /**
  * Cache headers of static resources on the running server, with the library
@@ -52,6 +57,12 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 	 */
 	@LocalServerPort
 	private Integer port;
+
+	/**
+	 * Object mapper.
+	 */
+	@Autowired
+	private ObjectMapper objectMapper;
 
 	/**
 	 * Gets a static resource.
@@ -94,6 +105,8 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 		this.assertServedWith("/js/application.0123456789abcdef0123.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 		this.assertServedWith("/0123456789abcdef0123.woff2", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 		this.assertServedWith("/js/chunks/deep/12.abcdef0123456789abcd.chunk.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
+		// Exactly at the maximum depth (4 folders).
+		this.assertServedWith("/js/chunks/deep/deeper/56.abcdef0123456789abcd.chunk.js", StaticResourceCacheTest.HASHED_CACHE_CONTROL);
 	}
 
 	/**
@@ -112,7 +125,7 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 
 	/**
 	 * A missing hashed file (another version's bundle, during a deploy) is a 404
-	 * that no cache may keep.
+	 * with the not found code, that no cache may keep.
 	 *
 	 * @throws Exception If the test fails.
 	 */
@@ -121,6 +134,9 @@ public class StaticResourceCacheTest extends ContainerTestHelper {
 	public void testMissingHashedFileIsNotCacheable() throws Exception {
 		final HttpResponse<String> response = this.get("/js/application.ffffffffffffffffffff.js");
 		Assertions.assertEquals(404, response.statusCode());
+		final SimpleMessage[] messages = this.objectMapper.readValue(response.body(), SimpleMessage[].class);
+		Assertions.assertEquals(1, messages.length);
+		Assertions.assertEquals(ControllerExceptionHandler.NOT_FOUND_ERROR_CODE, messages[0].getCode());
 		Assertions.assertTrue(response.headers().allValues(HttpHeaders.CACHE_CONTROL).stream().noneMatch(value -> value.contains("public")),
 				response.headers().allValues(HttpHeaders.CACHE_CONTROL).toString());
 	}

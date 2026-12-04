@@ -373,7 +373,7 @@ public class ControllerExceptionHandler {
 	public ResponseEntity<SimpleMessage[]> processNotFoundException(
 			final Exception exception) {
 		ControllerExceptionHandler.LOGGER.debug("Not found returned.", exception);
-		return new ResponseEntity<>(new SimpleMessage[] { new SimpleMessage(ControllerExceptionHandler.NOT_FOUND_ERROR_CODE, "Not found.") },
+		return new ResponseEntity<>(new SimpleMessage[] { this.enrichMessage(new SimpleMessage(ControllerExceptionHandler.NOT_FOUND_ERROR_CODE, "Not found.")) },
 				HttpStatus.NOT_FOUND);
 	}
 
