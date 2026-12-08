@@ -1,3 +1,4 @@
 org.springframework.boot.env.EnvironmentPostProcessor=\
   org.coldis.library.service.cpu.CpuEnvironmentPostProcessor,\
+  org.coldis.library.service.exception.NoRetryStatusCodesEnvironmentPostProcessor,\
   org.coldis.library.service.jms.JmsThreadsEnvironmentPostProcessor
