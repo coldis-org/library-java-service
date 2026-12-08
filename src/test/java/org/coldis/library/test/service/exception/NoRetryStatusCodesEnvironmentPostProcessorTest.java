@@ -57,16 +57,19 @@ public class NoRetryStatusCodesEnvironmentPostProcessorTest {
 	@Test
 	@DisplayName("The property replaces the default 400,404; empty means none; unset keeps the current set")
 	public void testPropertyOverridesSet() {
+		// Step 1: unset keeps the default.
 		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(new MockEnvironment());
 		Assertions.assertEquals(Set.of(400, 404), BusinessException.getNoRetryStatusCodes());
+		// Step 2: the property replaces the set (spaces and empty entries ignored).
 		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
 				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, " 400, 409 ,422,"));
 		Assertions.assertEquals(Set.of(400, 409, 422), BusinessException.getNoRetryStatusCodes());
 		Assertions.assertNull(new BusinessException(NoRetryStatusCodesEnvironmentPostProcessorTest.MESSAGE, 409).getRetryIn());
 		Assertions.assertEquals(Duration.ofSeconds(30), new BusinessException(NoRetryStatusCodesEnvironmentPostProcessorTest.MESSAGE, 404).getRetryIn());
-		// Unset keeps the set in place.
+		// Step 3: unset keeps the set in place.
 		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(new MockEnvironment());
 		Assertions.assertEquals(Set.of(400, 409, 422), BusinessException.getNoRetryStatusCodes());
+		// Step 4: empty means none.
 		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
 				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, ""));
 		Assertions.assertEquals(Set.of(), BusinessException.getNoRetryStatusCodes());
@@ -77,11 +80,15 @@ public class NoRetryStatusCodesEnvironmentPostProcessorTest {
 	 * Tests that an invalid status code fails the startup.
 	 */
 	@Test
-	@DisplayName("An entry that is not an integer fails and leaves the set as it was")
+	@DisplayName("An entry that is not an HTTP status code (not an integer, or out of 100 to 599) fails and leaves the set as it was")
 	public void testInvalidStatusCode() {
+		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
+				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "409"));
 		Assertions.assertThrows(IllegalArgumentException.class, () -> NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
 				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "400,not-found")));
-		Assertions.assertEquals(Set.of(400, 404), BusinessException.getNoRetryStatusCodes());
+		Assertions.assertThrows(IllegalArgumentException.class, () -> NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
+				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "400,4040")));
+		Assertions.assertEquals(Set.of(409), BusinessException.getNoRetryStatusCodes());
 	}
 
 	/**
@@ -89,7 +96,7 @@ public class NoRetryStatusCodesEnvironmentPostProcessorTest {
 	 */
 	@Test
 	@DisplayName("Registered in spring.factories, after the config data")
-	public void testRegistered() {
+	public void testRegisteredAfterConfigData() {
 		final List<EnvironmentPostProcessor> postProcessors = EnvironmentPostProcessorsFactory
 				.fromSpringFactories(NoRetryStatusCodesEnvironmentPostProcessorTest.class.getClassLoader())
 				.getEnvironmentPostProcessors(new DeferredLogs(), new DefaultBootstrapContext());

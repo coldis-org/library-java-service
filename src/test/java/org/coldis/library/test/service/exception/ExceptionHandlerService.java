@@ -54,6 +54,23 @@ public class ExceptionHandlerService {
 	}
 
 	/**
+	 * Test service: a business exception with the given status and no explicit
+	 * retry in.
+	 *
+	 * @param  status            Status code.
+	 * @throws BusinessException Exception.
+	 */
+	@RequestMapping(
+			path = "business-status",
+			method = RequestMethod.POST
+	)
+	public void businessExceptionWithStatusService(
+			@RequestParam
+			final Integer status) throws BusinessException {
+		throw new BusinessException(new SimpleMessage("error"), status);
+	}
+
+	/**
 	 * Test service.
 	 *
 	 * @param  code                 Message code.

@@ -19,7 +19,8 @@ import org.springframework.core.env.ConfigurableEnvironment;
  * core) from {@value #NO_RETRY_STATUS_CODES_PROPERTY}, at startup, before any
  * bean exists. A comma-separated list of status codes; empty for none (every
  * status then gets the default retry in); unset keeps the core set (400 and
- * 404 by default). An entry that is not an integer fails the startup. Runs
+ * 404 by default, or the last value set in the process). An entry that is not
+ * an HTTP status code (an integer from 100 to 599) fails the startup. Runs
  * before {@code @PropertySource} files are loaded: set the property in Spring
  * Boot config data ({@code application.properties}, profiles) or an environment
  * variable. The set is process-wide; the one set from the property is logged
@@ -52,6 +53,40 @@ public class NoRetryStatusCodesEnvironmentPostProcessor implements EnvironmentPo
 	}
 
 	/**
+	 * Lowest HTTP status code.
+	 */
+	private static final Integer MINIMUM_STATUS_CODE = 100;
+
+	/**
+	 * Highest HTTP status code.
+	 */
+	private static final Integer MAXIMUM_STATUS_CODE = 599;
+
+	/**
+	 * Parses a status code that gets no default retry in.
+	 *
+	 * @param  statusCode Status code.
+	 * @return            The status code.
+	 */
+	private static Integer parseStatusCode(
+			final String statusCode) {
+		Integer parsedStatusCode = null;
+		try {
+			parsedStatusCode = Integer.valueOf(statusCode);
+		}
+		catch (final NumberFormatException exception) {
+			throw new IllegalArgumentException("Invalid status code in " + NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY + ": '"
+					+ statusCode + "'.", exception);
+		}
+		if ((parsedStatusCode < NoRetryStatusCodesEnvironmentPostProcessor.MINIMUM_STATUS_CODE)
+				|| (parsedStatusCode > NoRetryStatusCodesEnvironmentPostProcessor.MAXIMUM_STATUS_CODE)) {
+			throw new IllegalArgumentException(
+					"Invalid status code in " + NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY + ": '" + statusCode + "'.");
+		}
+		return parsedStatusCode;
+	}
+
+	/**
 	 * Parses the status codes that get no default retry in.
 	 *
 	 * @param  statusCodes Comma-separated status codes.
@@ -59,15 +94,8 @@ public class NoRetryStatusCodesEnvironmentPostProcessor implements EnvironmentPo
 	 */
 	public static Set<Integer> parseStatusCodes(
 			final String statusCodes) {
-		return Arrays.stream(StringUtils.split(statusCodes, ',')).map(StringUtils::trim).filter(StringUtils::isNotEmpty).map(statusCode -> {
-			try {
-				return Integer.valueOf(statusCode);
-			}
-			catch (final NumberFormatException exception) {
-				throw new IllegalArgumentException("Invalid status code in " + NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY
-						+ ": '" + statusCode + "'.", exception);
-			}
-		}).collect(Collectors.toUnmodifiableSet());
+		return Arrays.stream(StringUtils.split(statusCodes, ',')).map(StringUtils::trim).filter(StringUtils::isNotEmpty)
+				.map(NoRetryStatusCodesEnvironmentPostProcessor::parseStatusCode).collect(Collectors.toUnmodifiableSet());
 	}
 
 	/**
