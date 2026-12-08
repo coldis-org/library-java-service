@@ -6,6 +6,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -183,6 +184,51 @@ public class ExceptionHandlerTest extends ContainerTestHelper {
 				.timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
 				.POST(HttpRequest.BodyPublishers.ofString(ExceptionHandlerTest.MISMATCHED_BODY)).build();
 		return ExceptionHandlerTest.HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+	}
+
+	/**
+	 * Posts to the business exception with status service.
+	 *
+	 * @param  status    Status code.
+	 * @return           The response.
+	 * @throws Exception If the request fails.
+	 */
+	private HttpResponse<String> postBusinessExceptionWithStatus(
+			final Integer status) throws Exception {
+		final HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + this.port + "/exception/business-status?status=" + status))
+				.timeout(Duration.ofSeconds(10)).POST(HttpRequest.BodyPublishers.noBody()).build();
+		return ExceptionHandlerTest.HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+	}
+
+	/**
+	 * Tests the retry after of business exceptions with no explicit retry in, by
+	 * status, with the default and with a custom set of status codes not worth
+	 * retrying.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Business exceptions answer Retry-After -1 for 400 and 404 and 30 otherwise, following the no-retry status codes")
+	public void testBusinessExceptionRetryAfterByStatus() throws Exception {
+		try {
+			// Step 1: the default set (400 and 404) is not worth retrying.
+			Assertions.assertEquals(404, this.postBusinessExceptionWithStatus(404).statusCode());
+			Assertions.assertEquals("-1", this.postBusinessExceptionWithStatus(404).headers().firstValue("Retry-After").orElse(null));
+			Assertions.assertEquals("-1", this.postBusinessExceptionWithStatus(400).headers().firstValue("Retry-After").orElse(null));
+			Assertions.assertEquals("30", this.postBusinessExceptionWithStatus(409).headers().firstValue("Retry-After").orElse(null));
+			// Step 2: a caller through the service client sees no retry in on a 404.
+			final BusinessException notFound = Assertions.assertThrows(BusinessException.class,
+					() -> this.exceptionHandlerServiceClient.businessExceptionWithStatusService(404));
+			Assertions.assertEquals(404, notFound.getStatusCode());
+			Assertions.assertNull(notFound.getRetryIn());
+			// Step 3: a custom set (as the property sets at startup) decides instead.
+			BusinessException.setNoRetryStatusCodes(Set.of(409));
+			Assertions.assertEquals("30", this.postBusinessExceptionWithStatus(404).headers().firstValue("Retry-After").orElse(null));
+			Assertions.assertEquals("-1", this.postBusinessExceptionWithStatus(409).headers().firstValue("Retry-After").orElse(null));
+		}
+		finally {
+			BusinessException.setNoRetryStatusCodes(null);
+		}
 	}
 
 	/**

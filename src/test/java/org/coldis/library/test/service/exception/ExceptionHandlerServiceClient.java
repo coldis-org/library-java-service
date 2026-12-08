@@ -295,8 +295,76 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 	/**
 	 * Endpoint for the operation.
 	 */
-	@Value("integration")
+	@Value("business-status")
 	private String endpointPath2;
+
+	/**
+	 * Test service: a business exception with the given status and no explicit
+ retry in.
+
+ @param  status            Status code.
+ @throws BusinessException Exception.
+
+	 * @throws BusinessException Any expected errors.
+	 */
+	
+	public void businessExceptionWithStatusService(
+java.lang.Integer status
+			) throws BusinessException {
+		// Operation parameters.
+		String endpointPath = endpointPath2;
+		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
+		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
+		final HttpMethod method = HttpMethod.POST;
+		final MultiValueMap<String, String> headers = new LinkedMultiValueMap<>();
+		Object body = null;
+		final Map<String, Object> uriParameters = new HashMap<>();
+		final MultiValueMap<String, Object> partParameters = new LinkedMultiValueMap<>();
+		final ParameterizedTypeReference<?> returnType =
+				new ParameterizedTypeReference<Void>() {};
+		// Adds the content type headers.
+		GenericRestServiceClient.addContentTypeHeaders(headers,
+MediaType.APPLICATION_JSON_VALUE);
+		// If the parameter is an array.
+		if (status != null && status.getClass().isArray()) {
+			// For each item.
+			java.util.List statuss = java.util.Arrays.asList(status);
+			for (Integer parameterItemIndex = 0; parameterItemIndex < statuss.size(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("status" + parameterItemIndex, statuss.get(parameterItemIndex));
+				pathAndQuery.append("status={status" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is a collection.
+		else if (status != null && java.lang.Iterable.class.isAssignableFrom(status.getClass())) {
+			// For each item.
+			java.util.Iterator statuss = ((java.lang.Iterable)(java.lang.Object) status).iterator();
+			for (Integer parameterItemIndex = 0; statuss.hasNext(); parameterItemIndex++) {
+				// Adds the URI parameter to the map.
+				uriParameters.put("status" + parameterItemIndex, statuss.next());
+				pathAndQuery.append("status={status" + parameterItemIndex + "}&");
+			}
+		}
+		// If the parameter is not a collection nor an array.
+		else if (status != null) {
+			// Adds the URI parameter to the map.
+			uriParameters.put("status", status);
+			pathAndQuery.append("status={status}&");
+		}
+		// Executes the operation (failing over the endpoints) and returns the response.
+this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString(), method, headers,
+				partParameters.isEmpty() ? body : partParameters,
+				uriParameters, returnType, null,
+				(this.readTimeoutSeconds == null ? null : java.time.Duration.ofSeconds(this.readTimeoutSeconds)), "ExceptionHandlerServiceClient");
+				
+	}
+	
+
+	/**
+	 * Endpoint for the operation.
+	 */
+	@Value("integration")
+	private String endpointPath3;
 
 	/**
 	 * Test service.
@@ -313,7 +381,7 @@ java.lang.String code,
 java.lang.Object[] parameters
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath2;
+		String endpointPath = endpointPath3;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -391,7 +459,7 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 	 * Endpoint for the operation.
 	 */
 	@Value("integration-content")
-	private String endpointPath3;
+	private String endpointPath4;
 
 	/**
 	 * Test service.
@@ -408,7 +476,7 @@ java.lang.String code,
 java.lang.String content
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath3;
+		String endpointPath = endpointPath4;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -486,7 +554,7 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 	 * Endpoint for the operation.
 	 */
 	@Value("class-cast")
-	private String endpointPath4;
+	private String endpointPath5;
 
 	/**
 	 * Test service.
@@ -500,7 +568,7 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath4;
+		String endpointPath = endpointPath5;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -526,7 +594,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 	 * Endpoint for the operation.
 	 */
 	@Value("hidden/integration-content")
-	private String endpointPath5;
+	private String endpointPath6;
 
 	/**
 	 * Test service, on a path whose details are hidden.
@@ -543,7 +611,7 @@ java.lang.String code,
 java.lang.String content
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath5;
+		String endpointPath = endpointPath6;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -621,7 +689,7 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 	 * Endpoint for the operation.
 	 */
 	@Value("hidden/class-cast")
-	private String endpointPath6;
+	private String endpointPath7;
 
 	/**
 	 * Test service, on a path whose details are hidden.
@@ -635,7 +703,7 @@ this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toString()
 
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath6;
+		String endpointPath = endpointPath7;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -661,7 +729,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 	 * Endpoint for the operation.
 	 */
 	@Value("{partner}/hidden-receive")
-	private String endpointPath7;
+	private String endpointPath8;
 
 	/**
 	 * Test service, on paths whose details are hidden by a single-segment
@@ -677,7 +745,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 java.lang.String partner
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath7;
+		String endpointPath = endpointPath8;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
@@ -705,7 +773,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 	 * Endpoint for the operation.
 	 */
 	@Value("constraint-violation")
-	private String endpointPath8;
+	private String endpointPath9;
 
 	/**
 	 * Test service.
@@ -719,7 +787,7 @@ return this.serviceClient.executeOperation(this.getEndpoints(), pathAndQuery.toS
 org.coldis.library.test.service.exception.ExceptionTestClass object
 			) throws BusinessException {
 		// Operation parameters.
-		String endpointPath = endpointPath8;
+		String endpointPath = endpointPath9;
 		endpointPath = (StringUtils.isBlank(endpointPath) || endpointPath.startsWith("/") ? endpointPath : "/" + endpointPath);
 		StringBuilder pathAndQuery = new StringBuilder(this.getPath() + endpointPath + "?");
 		final HttpMethod method = HttpMethod.POST;
