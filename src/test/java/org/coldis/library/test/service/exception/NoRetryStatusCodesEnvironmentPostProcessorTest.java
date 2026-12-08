@@ -88,7 +88,13 @@ public class NoRetryStatusCodesEnvironmentPostProcessorTest {
 				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "400,not-found")));
 		Assertions.assertThrows(IllegalArgumentException.class, () -> NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
 				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "400,4040")));
+		Assertions.assertThrows(IllegalArgumentException.class, () -> NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
+				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "99")));
 		Assertions.assertEquals(Set.of(409), BusinessException.getNoRetryStatusCodes());
+		// The range edges are accepted.
+		NoRetryStatusCodesEnvironmentPostProcessorTest.postProcess(
+				new MockEnvironment().withProperty(NoRetryStatusCodesEnvironmentPostProcessor.NO_RETRY_STATUS_CODES_PROPERTY, "100,599"));
+		Assertions.assertEquals(Set.of(100, 599), BusinessException.getNoRetryStatusCodes());
 	}
 
 	/**

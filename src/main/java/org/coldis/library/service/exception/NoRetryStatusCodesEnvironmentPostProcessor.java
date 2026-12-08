@@ -89,7 +89,7 @@ public class NoRetryStatusCodesEnvironmentPostProcessor implements EnvironmentPo
 	/**
 	 * Parses the status codes that get no default retry in.
 	 *
-	 * @param  statusCodes Comma-separated status codes.
+	 * @param  statusCodes Comma-separated status codes (not null).
 	 * @return             The status codes.
 	 */
 	public static Set<Integer> parseStatusCodes(
