@@ -454,6 +454,7 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	public void testShortRetryInRedelivers() throws Exception {
 		Assertions.assertTrue(this.jmsConverterProperties.getRetryInReschedule().getEnabled());
 		Assertions.assertEquals(JmsRetryInRescheduleProperties.DEFAULT_THRESHOLD, this.jmsConverterProperties.getRetryInReschedule().getThreshold());
+		Assertions.assertEquals(JmsRetryInRescheduleProperties.DEFAULT_THRESHOLD, BusinessException.DEFAULT_RETRY_IN);
 		final String group = "redeliver-" + System.nanoTime();
 		final String queue = JmsRetryInRescheduleTest.createQueue("short");
 		final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
@@ -666,6 +667,51 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 		}
 		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, topic, "reason", "not-a-queue"));
 		Assertions.assertEquals(0D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, topic));
+	}
+
+	/**
+	 * Tests the adapter without a listener container: a queue message is
+	 * rescheduled to its own queue, a topic message is not (the failure is
+	 * rethrown).
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("Without a listener container, a queue message is rescheduled to its queue and a topic message is not")
+	public void testWithoutContainer() throws Exception {
+		final String queue = JmsRetryInRescheduleTest.createQueue("no-container");
+		final String topic = JmsRetryInRescheduleTest.createQueue("no-container-topic");
+		final DefaultMessageListenerContainer listenerContainer = this.createContainer("no-container-" + System.nanoTime(), null, queue,
+				JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(1), 30L), message -> {
+					throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
+				});
+		final ExtendedMessagingMessageListenerAdapter adapter = (ExtendedMessagingMessageListenerAdapter) listenerContainer.getMessageListener();
+		adapter.setListenerContainer(null);
+		this.send(queue, "no-container", null, null);
+		try (Connection connection = ConnectionFactoryUnwrapper.unwrap(this.connectionFactory).createConnection();
+				Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+				MessageConsumer queueConsumer = session.createConsumer(session.createQueue(queue));
+				MessageConsumer topicConsumer = session.createConsumer(session.createTopic(topic))) {
+			connection.start();
+
+			// Queue message: rescheduled to the same queue.
+			adapter.onMessage(queueConsumer.receive(TestHelper.REGULAR_WAIT), session);
+			session.commit();
+			final Message copy = queueConsumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
+			Assertions.assertNotNull(copy);
+			Assertions.assertEquals(1L, copy.getLongProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER));
+			session.commit();
+
+			// Topic message: not rescheduled.
+			this.jmsTopicTemplate.convertAndSend(topic, "no-container-topic");
+			final Message topicMessage = topicConsumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
+			Assertions.assertNotNull(topicMessage);
+			Assertions.assertThrows(ListenerExecutionFailedException.class, () -> adapter.onMessage(topicMessage, session));
+			session.commit();
+		}
+		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, queue));
+		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, topic, "reason", "not-a-queue"));
+		this.assertQueueEmptyAndNotDeadLettered(queue);
 	}
 
 	/**

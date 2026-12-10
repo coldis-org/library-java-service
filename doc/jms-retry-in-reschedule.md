@@ -56,6 +56,10 @@ whose handler makes a billable or customer-visible call before failing with a lo
 applies order-sensitive state without a stale filter key, should set `enabled=false` or a lower
 `maximum-reschedules`.
 
+Rescheduling stops the dead-lettering, not the calls: a 23-hour `Retry-After` still runs the
+handler once per `maximum-delay` (about 23 times at the default). The service client's
+Retry-After gate, which fails such calls without sending them, is what avoids them.
+
 ### Sessions
 
 - **Transacted** (the library default for listener containers): the copy and the
