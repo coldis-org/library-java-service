@@ -228,7 +228,8 @@ before once their tasks run idle.
   consumer holding a message succeeds, and the container exits on its own
   state flags.
 - A handler failure releases the permit and then follows the usual paths
-  (redelivery, non-retriable drop, exceeded hops).
+  (redelivery, [reschedule](jms-retry-in-reschedule.md) of a long retry in,
+  non-retriable drop, exceeded hops).
 - A process crash acknowledges nothing: the broker redelivers.
 - `JmsListenerBulkheadException` is logged by `EnhancedJmsErrorHandler` as one
   WARN line for a wait timeout and one DEBUG line for a stop or shutdown.
