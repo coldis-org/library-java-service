@@ -31,6 +31,12 @@ public class JmsConverterProperties {
 	private Boolean originalTypePrecedence;
 
 	/**
+	 * Retry in reschedule of listener failures
+	 * ({@code org.coldis.library.service.jms.retry-in-reschedule.*}).
+	 */
+	private JmsRetryInRescheduleProperties retryInReschedule = new JmsRetryInRescheduleProperties();
+
+	/**
 	 * Gets the maximumAsyncHops.
 	 *
 	 * @return The maximumAsyncHops.
@@ -98,6 +104,26 @@ public class JmsConverterProperties {
 	public void setOriginalTypePrecedence(
 			final Boolean originalTypePrecedence) {
 		this.originalTypePrecedence = originalTypePrecedence;
+	}
+
+	/**
+	 * Gets the retryInReschedule.
+	 *
+	 * @return The retryInReschedule.
+	 */
+	public JmsRetryInRescheduleProperties getRetryInReschedule() {
+		this.retryInReschedule = (this.retryInReschedule == null ? new JmsRetryInRescheduleProperties() : this.retryInReschedule);
+		return this.retryInReschedule;
+	}
+
+	/**
+	 * Sets the retryInReschedule.
+	 *
+	 * @param retryInReschedule New retryInReschedule.
+	 */
+	public void setRetryInReschedule(
+			final JmsRetryInRescheduleProperties retryInReschedule) {
+		this.retryInReschedule = retryInReschedule;
 	}
 
 }

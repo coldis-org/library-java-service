@@ -1,6 +1,7 @@
 package org.coldis.library.service.jms;
 
 import java.util.Enumeration;
+import java.util.Set;
 
 import jakarta.jms.BytesMessage;
 import jakarta.jms.JMSException;
@@ -70,12 +71,14 @@ public class JmsMessageHelper {
 	/**
 	 * Copies the headers and properties from one message to another.
 	 *
-	 * @param sourceMessage Source message.
-	 * @param targetMessage Target message.
+	 * @param sourceMessage      Source message.
+	 * @param targetMessage      Target message.
+	 * @param excludedProperties Properties not copied.
 	 */
 	private static void copyHeadersAndProperties(
 			final Message sourceMessage,
-			final Message targetMessage) throws JMSException {
+			final Message targetMessage,
+			final Set<String> excludedProperties) throws JMSException {
 		// Portable header fields worth carrying over.
 		targetMessage.setJMSCorrelationID(sourceMessage.getJMSCorrelationID());
 		targetMessage.setJMSReplyTo(sourceMessage.getJMSReplyTo());
@@ -86,7 +89,9 @@ public class JmsMessageHelper {
 		final Enumeration<String> propertyNames = sourceMessage.getPropertyNames();
 		while (propertyNames.hasMoreElements()) {
 			final String propertyName = propertyNames.nextElement();
-			targetMessage.setObjectProperty(propertyName, sourceMessage.getObjectProperty(propertyName));
+			if (!excludedProperties.contains(propertyName)) {
+				targetMessage.setObjectProperty(propertyName, sourceMessage.getObjectProperty(propertyName));
+			}
 		}
 	}
 
@@ -169,16 +174,19 @@ public class JmsMessageHelper {
 	}
 
 	/**
-	 * Copies a message (body, portable headers and properties).
+	 * Copies a message (body, portable headers and properties), but some
+	 * properties.
 	 *
-	 * @param  session       Session to create the new message.
-	 * @param  sourceMessage Source message.
-	 * @return               The copied message.
-	 * @throws JMSException  If there is any problem.
+	 * @param  session            Session to create the new message.
+	 * @param  sourceMessage      Source message.
+	 * @param  excludedProperties Properties not copied.
+	 * @return                    The copied message.
+	 * @throws JMSException       If there is any problem.
 	 */
 	public static Message copy(
 			final Session session,
-			final Message sourceMessage) throws JMSException {
+			final Message sourceMessage,
+			final Set<String> excludedProperties) throws JMSException {
 		final Message targetMessage;
 		if (sourceMessage instanceof final TextMessage sourceTextMessage) {
 			targetMessage = session.createTextMessage(sourceTextMessage.getText());
@@ -199,8 +207,22 @@ public class JmsMessageHelper {
 		else {
 			targetMessage = session.createMessage();
 		}
-		JmsMessageHelper.copyHeadersAndProperties(sourceMessage, targetMessage);
+		JmsMessageHelper.copyHeadersAndProperties(sourceMessage, targetMessage, excludedProperties);
 		return targetMessage;
+	}
+
+	/**
+	 * Copies a message (body, portable headers and properties).
+	 *
+	 * @param  session       Session to create the new message.
+	 * @param  sourceMessage Source message.
+	 * @return               The copied message.
+	 * @throws JMSException  If there is any problem.
+	 */
+	public static Message copy(
+			final Session session,
+			final Message sourceMessage) throws JMSException {
+		return JmsMessageHelper.copy(session, sourceMessage, Set.of());
 	}
 
 }

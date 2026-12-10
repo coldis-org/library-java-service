@@ -1,8 +1,11 @@
 package org.coldis.library.service.jms;
 
+import java.time.Duration;
 import java.util.Collection;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -20,13 +23,16 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.JMSException;
+import jakarta.jms.Destination;
 import jakarta.jms.Message;
 import jakarta.jms.MessageProducer;
+import jakarta.jms.Queue;
 import jakarta.jms.Session;
 
 /**
  * Context-aware messaging message listener adapter: async hops limit (with the
- * exceeded queue), stale message filter, non-retriable error drops and the JMS
+ * exceeded queue), stale message filter, non-retriable error drops, the retry
+ * in reschedule (see {@link JmsRetryInRescheduleProperties}) and the JMS
  * listener bulkhead (a bound on concurrent handler executions, see
  * {@link JmsListenerBulkheadRegistry}). Created by the listener endpoint of
  * {@link EnhancedJmsBootstrapConfiguration} ({@link ExtendedMethodJmsListenerEndpoint}),
@@ -85,9 +91,44 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	public static final String ASYNC_HOPS_EXCEEDED_METRIC = "jms.async.hops.exceeded";
 
 	/**
+	 * Reschedules of a message after a failure with a long retry in (a long
+	 * property, absent before the first reschedule).
+	 */
+	public static final String RETRY_IN_RESCHEDULE_PARAMETER = "retryInReschedule";
+
+	/**
+	 * Messages sent again with a scheduled delivery after a failure with a retry
+	 * in above the reschedule threshold (tag: destination), counted once the copy
+	 * was sent: in a transacted session that is before the commit.
+	 */
+	public static final String RETRY_IN_RESCHEDULED_METRIC = "jms.listener.retry.in.rescheduled";
+
+	/**
+	 * Failures with a retry in above the reschedule threshold that follow the
+	 * broker redelivery instead (tags: destination, reason:
+	 * maximum-reschedules, not-a-queue or failed).
+	 */
+	public static final String RETRY_IN_RESCHEDULE_SKIPPED_METRIC = "jms.listener.retry.in.reschedule.skipped";
+
+	/**
 	 * Async hops exceeded queue.
 	 */
 	private static final String ASYNC_HOPS_EXCEEDED_QUEUE = "async-hops/exceeded";
+
+	/**
+	 * Properties not copied to a rescheduled message: the duplicate detection id
+	 * (the broker would drop the copy as a duplicate of the original) and the
+	 * scheduled delivery time (set again).
+	 */
+	private static final Set<String> RESCHEDULE_EXCLUDED_PROPERTIES = Set.of(
+			org.apache.activemq.artemis.api.core.Message.HDR_DUPLICATE_DETECTION_ID.toString(),
+			org.apache.activemq.artemis.api.core.Message.HDR_SCHEDULED_DELIVERY_TIME.toString());
+
+	/**
+	 * Interval between two reschedule log lines of the same destination and
+	 * outcome.
+	 */
+	private static final long RESCHEDULE_LOG_INTERVAL_MILLIS = 60 * 1000L;
 
 	/**
 	 * JMS converter properties.
@@ -141,6 +182,12 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	 * Bulkhead binding (null when the listener is not limited).
 	 */
 	private volatile JmsListenerBulkheadBinding bulkheadBinding;
+
+	/**
+	 * When each reschedule log line (by destination and outcome) was last logged
+	 * (wall-clock epoch millis).
+	 */
+	private final Map<String, Long> rescheduleLogTimestamps = new ConcurrentHashMap<>();
 
 	/**
 	 * Default constructor.
@@ -520,6 +567,203 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 	}
 
 	/**
+	 * If a reschedule log line is due: at most one every
+	 * {@link #RESCHEDULE_LOG_INTERVAL_MILLIS} per destination and outcome.
+	 *
+	 * @param  logKey Destination and outcome.
+	 * @return        If the line is due.
+	 */
+	private boolean isRescheduleLogDue(
+			final String logKey) {
+		final long currentTimestamp = System.currentTimeMillis();
+		final Long lastTimestamp = this.rescheduleLogTimestamps.get(logKey);
+		final boolean due = (lastTimestamp == null)
+				|| ((currentTimestamp - lastTimestamp) >= ExtendedMessagingMessageListenerAdapter.RESCHEDULE_LOG_INTERVAL_MILLIS);
+		if (due) {
+			this.rescheduleLogTimestamps.put(logKey, currentTimestamp);
+		}
+		return due;
+	}
+
+	/**
+	 * Resolves the queue a rescheduled message is sent to: the queue the
+	 * listener container consumes from (resolved by the container's destination
+	 * resolver), or, without a container, the message destination when it is a
+	 * queue. Topic subscriptions are not rescheduled: sending to the topic would
+	 * reach every subscription.
+	 *
+	 * @param  message      Message.
+	 * @param  session      Session.
+	 * @return              The queue, or null when the message cannot be
+	 *                      rescheduled.
+	 * @throws JMSException If the destination cannot be resolved.
+	 */
+	private Destination getRescheduleDestination(
+			final Message message,
+			final Session session) throws JMSException {
+		Destination rescheduleDestination = null;
+		if (this.listenerContainer != null) {
+			if (!this.listenerContainer.isPubSubDomain()) {
+				if (this.listenerContainer.getDestination() instanceof final Queue containerQueue) {
+					rescheduleDestination = containerQueue;
+				}
+				else if (this.listenerContainer.getDestinationName() != null) {
+					rescheduleDestination = this.listenerContainer.getDestinationResolver().resolveDestinationName(session,
+							this.listenerContainer.getDestinationName(), false);
+				}
+			}
+		}
+		else if ((message.getJMSDestination() instanceof final ActiveMQDestination messageDestination) && messageDestination.isQueue()) {
+			rescheduleDestination = messageDestination;
+		}
+		return rescheduleDestination;
+	}
+
+	/**
+	 * Sends a copy of a message (body, headers and properties, delivery mode,
+	 * priority and expiration) to a queue with a scheduled delivery, in the
+	 * listener session. A message with a stale filter key keeps when it was
+	 * posted, so the scheduled delivery does not make it look newer.
+	 *
+	 * @param  message      Message.
+	 * @param  session      Session.
+	 * @param  destination  Queue.
+	 * @param  reschedule   Reschedule number of the copy.
+	 * @param  delay        Delay of the scheduled delivery.
+	 * @throws JMSException If the copy cannot be sent.
+	 */
+	private void sendRescheduledCopy(
+			final Message message,
+			final Session session,
+			final Destination destination,
+			final long reschedule,
+			final Duration delay) throws JMSException {
+		final Message copiedMessage = JmsMessageHelper.copy(session, message, ExtendedMessagingMessageListenerAdapter.RESCHEDULE_EXCLUDED_PROPERTIES);
+		if (message.propertyExists(JmsMessage.STALE_FILTER_KEY_PROPERTY) && !message.propertyExists(JmsMessage.STALE_FILTER_POSTED_AT_PROPERTY)) {
+			final Long postedAt = this.getStaleFilterPostedAt(message);
+			if (postedAt != null) {
+				copiedMessage.setLongProperty(JmsMessage.STALE_FILTER_POSTED_AT_PROPERTY, postedAt);
+			}
+		}
+		copiedMessage.setLongProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER, reschedule);
+		// Wall clock, as the broker compares the scheduled delivery time with it
+		// (never the application clock, see ArtemisJmsTemplateHelper).
+		final long currentTimestamp = System.currentTimeMillis();
+		copiedMessage.setLongProperty(org.apache.activemq.artemis.api.core.Message.HDR_SCHEDULED_DELIVERY_TIME.toString(),
+				currentTimestamp + delay.toMillis());
+		// Keeps the original expiration (an expired copy follows the expiry policy, as
+		// the original would).
+		final long timeToLive = (message.getJMSExpiration() > 0 ? Math.max(1L, message.getJMSExpiration() - currentTimestamp)
+				: Message.DEFAULT_TIME_TO_LIVE);
+		try (MessageProducer producer = session.createProducer(destination)) {
+			producer.send(copiedMessage, message.getJMSDeliveryMode(), message.getJMSPriority(), timeToLive);
+		}
+	}
+
+	/**
+	 * Logs and counts the outcome of a reschedule attempt (log lines at most one
+	 * a minute per destination and outcome; every message at debug).
+	 *
+	 * @param message     Message.
+	 * @param retryIn     Retry in of the failure.
+	 * @param delay       Delay of the scheduled delivery.
+	 * @param reschedule  Reschedule number of the copy.
+	 * @param skipReason  Why the message was not rescheduled (null when it was).
+	 * @param skipFailure Why sending the copy failed (may be null).
+	 */
+	private void recordRescheduleOutcome(
+			final Message message,
+			final Duration retryIn,
+			final Duration delay,
+			final long reschedule,
+			final String skipReason,
+			final Exception skipFailure) {
+		final String destination = this.getMetricDestination(message);
+		final Long maximumReschedules = this.jmsConverterProperties.getRetryInReschedule().getMaximumReschedules();
+		if (skipReason == null) {
+			this.countMessage(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, message);
+			ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Rescheduled message of '{}' in {} (retry in {}, reschedule {} of {}).", destination, delay,
+					retryIn, reschedule, maximumReschedules);
+			if (this.isRescheduleLogDue(destination + "/rescheduled")) {
+				ExtendedMessagingMessageListenerAdapter.LOGGER.info(
+						"Rescheduling messages of '{}' after failures with a long retry in (last: in {}, retry in {}, reschedule {} of {}).", destination, delay,
+						retryIn, reschedule, maximumReschedules);
+			}
+		}
+		else {
+			this.countMessage(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, message, "reason", skipReason);
+			if (this.isRescheduleLogDue(destination + "/" + skipReason)) {
+				ExtendedMessagingMessageListenerAdapter.LOGGER.warn("Message of '{}' with retry in {} not rescheduled ({}{}): it follows the broker redelivery.",
+						destination, retryIn, skipReason, (skipFailure == null ? "" : ": " + skipFailure.getLocalizedMessage()));
+			}
+			if (skipFailure != null) {
+				ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Message of '{}' could not be rescheduled.", destination, skipFailure);
+			}
+		}
+	}
+
+	/**
+	 * Reschedules a message whose handler failed with a retry in above the
+	 * reschedule threshold: sends a copy to the consumed queue, in the listener
+	 * session, with a scheduled delivery after the smaller of the retry in and the
+	 * maximum delay, and its reschedule count one higher. The caller then returns
+	 * normally, so the container acknowledges (or commits) the original: no
+	 * thread waits for the retry in, the bulkhead permit is already released, and
+	 * the broker redelivery attempts are not spent on it. In a transacted session
+	 * the copy and the acknowledgement are one commit (a rollback discards both);
+	 * in a non-transacted one the copy is sent before the acknowledgement, so a
+	 * crash between them delivers the message twice, never zero times. Not
+	 * rescheduled (the caller rethrows, so the broker redelivers): a retry in at
+	 * or below the threshold, a message already rescheduled the maximum times, a
+	 * topic subscription, or a copy that could not be sent (its failure is added
+	 * to the listener exception as suppressed).
+	 *
+	 * @param  message   Message.
+	 * @param  session   Session.
+	 * @param  exception Listener failure.
+	 * @return           If the message was rescheduled.
+	 */
+	private boolean rescheduleRetriableMessage(
+			final Message message,
+			final Session session,
+			final ListenerExecutionFailedException exception) {
+		boolean rescheduled = false;
+		final JmsRetryInRescheduleProperties rescheduleProperties = this.jmsConverterProperties.getRetryInReschedule();
+		final Duration retryIn = (exception.getCause() instanceof final RetriableIn retriableException ? retriableException.getRetryIn() : null);
+		if (rescheduleProperties.isRescheduled(retryIn)) {
+			final Duration delay = (retryIn.compareTo(rescheduleProperties.getMaximumDelay()) > 0 ? rescheduleProperties.getMaximumDelay() : retryIn);
+			long reschedule = 0L;
+			String skipReason = null;
+			Exception skipFailure = null;
+			try {
+				reschedule = JmsMessageHelper.getLongProperty(message, ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER, 0L) + 1;
+				if (reschedule > rescheduleProperties.getMaximumReschedules()) {
+					skipReason = "maximum-reschedules";
+				}
+				else {
+					final Destination rescheduleDestination = this.getRescheduleDestination(message, session);
+					if (rescheduleDestination == null) {
+						skipReason = "not-a-queue";
+					}
+					else {
+						this.sendRescheduledCopy(message, session, rescheduleDestination, reschedule, delay);
+						rescheduled = true;
+					}
+				}
+			}
+			// Falls back to the broker redelivery (the caller rethrows the listener
+			// failure): the original is never acknowledged without a copy sent.
+			catch (final JMSException | RuntimeException rescheduleException) {
+				skipReason = "failed";
+				skipFailure = rescheduleException;
+				exception.addSuppressed(rescheduleException);
+			}
+			this.recordRescheduleOutcome(message, retryIn, delay, reschedule, skipReason, skipFailure);
+		}
+		return rescheduled;
+	}
+
+	/**
 	 * @see org.springframework.jms.listener.adapter.MessagingMessageListenerAdapter#onMessage(jakarta.jms.Message,
 	 *      jakarta.jms.Session)
 	 */
@@ -597,25 +841,30 @@ public class ExtendedMessagingMessageListenerAdapter extends MessagingMessageLis
 		catch (final ListenerExecutionFailedException exception) {
 			final Throwable exceptionCause = exception.getCause();
 
-			// If not a non-retriable exception.
-			if (!this.nonRetriableExceptions.contains(exceptionCause.getClass())) {
-				// Retries unless the cause is a retriable-aware exception without a retry-in
-				// value (which is dropped below).
-				if (!(exceptionCause instanceof final RetriableIn retriableException) || (retriableException.getRetryIn() != null)) {
-					// Re-throws the exception to trigger a retry.
+			// Retries unless the cause is a non-retriable exception, or a retriable-aware
+			// exception without a retry-in value (both dropped below).
+			final boolean retriable = !this.nonRetriableExceptions.contains(exceptionCause.getClass())
+					&& (!(exceptionCause instanceof final RetriableIn retriableException) || (retriableException.getRetryIn() != null));
+			if (retriable) {
+				// A retry in above the reschedule threshold sends the message again with a
+				// scheduled delivery (the original is acknowledged as this method returns).
+				// Otherwise re-throws the exception to trigger the broker redelivery.
+				if (!this.rescheduleRetriableMessage(message, session, exception)) {
 					throw exception;
 				}
 			}
 
 			// Logs, counts and drops the message.
-			this.countMessage(ExtendedMessagingMessageListenerAdapter.DROPPED_MESSAGES_METRIC, message, "exception",
-					exceptionCause.getClass().getName());
-			ExtendedMessagingMessageListenerAdapter.LOGGER
-					.warn("Dropping message due to non-retriable error '" + exception.getClass() + ": " + exception.getLocalizedMessage()
-							+ "' and nested error '" + exceptionCause.getClass() + ": " + exceptionCause.getLocalizedMessage() + "'.");
-			ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Dropped message due to non-retriable error '" + exception.getClass() + ": "
-					+ exception.getLocalizedMessage() + "' and nested error '" + exceptionCause.getClass() + ": " + exceptionCause.getLocalizedMessage() + "'.",
-					exception);
+			else {
+				this.countMessage(ExtendedMessagingMessageListenerAdapter.DROPPED_MESSAGES_METRIC, message, "exception",
+						exceptionCause.getClass().getName());
+				ExtendedMessagingMessageListenerAdapter.LOGGER
+						.warn("Dropping message due to non-retriable error '" + exception.getClass() + ": " + exception.getLocalizedMessage()
+								+ "' and nested error '" + exceptionCause.getClass() + ": " + exceptionCause.getLocalizedMessage() + "'.");
+				ExtendedMessagingMessageListenerAdapter.LOGGER.debug("Dropped message due to non-retriable error '" + exception.getClass() + ": "
+						+ exception.getLocalizedMessage() + "' and nested error '" + exceptionCause.getClass() + ": " + exceptionCause.getLocalizedMessage()
+						+ "'.", exception);
+			}
 		}
 		// Clears the thread context map.
 		finally {
