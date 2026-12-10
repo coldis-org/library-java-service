@@ -43,6 +43,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.jms.Connection;
 import jakarta.jms.ConnectionFactory;
+import jakarta.jms.DeliveryMode;
 import jakarta.jms.Message;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.QueueConnection;
@@ -91,6 +92,11 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	 * @param timestamp             JMS timestamp.
 	 * @param text                  Text body.
 	 * @param testProperty          Test property.
+	 * @param correlationId         Correlation id.
+	 * @param type                  JMS type.
+	 * @param priority              Priority.
+	 * @param deliveryMode          Delivery mode.
+	 * @param asyncHop              Async hop property (null when absent).
 	 */
 	private record Delivery(
 			long receivedAt,
@@ -100,7 +106,12 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 			Long postedAt,
 			long timestamp,
 			String text,
-			String testProperty
+			String testProperty,
+			String correlationId,
+			String type,
+			int priority,
+			int deliveryMode,
+			Long asyncHop
 	) {
 
 		/**
@@ -116,7 +127,9 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 					(Long) message.getObjectProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER),
 					(Long) message.getObjectProperty(org.apache.activemq.artemis.api.core.Message.HDR_SCHEDULED_DELIVERY_TIME.toString()),
 					(Long) message.getObjectProperty(JmsMessage.STALE_FILTER_POSTED_AT_PROPERTY), message.getJMSTimestamp(),
-					((TextMessage) message).getText(), message.getStringProperty(JmsRetryInRescheduleTest.TEST_PROPERTY));
+					((TextMessage) message).getText(), message.getStringProperty(JmsRetryInRescheduleTest.TEST_PROPERTY), message.getJMSCorrelationID(),
+					message.getJMSType(), message.getJMSPriority(), message.getJMSDeliveryMode(),
+					JmsMessageHelper.getLongProperty(message, ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, null));
 		}
 
 	}
@@ -132,6 +145,13 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	 */
 	@Autowired
 	private JmsTemplate jmsTemplate;
+
+	/**
+	 * JMS converter properties (the application bean: its retry in reschedule
+	 * settings are the defaults, as bound from the properties).
+	 */
+	@Autowired
+	private JmsConverterProperties jmsConverterProperties;
 
 	/**
 	 * JMS topic template.
@@ -375,7 +395,19 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 						throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
 					}
 				});
-		this.send(queue, "long", "long-key", "long-" + System.nanoTime());
+		final JmsTemplate prioritizedTemplate = new JmsTemplate(this.connectionFactory);
+		prioritizedTemplate.setExplicitQosEnabled(true);
+		prioritizedTemplate.setPriority(7);
+		prioritizedTemplate.setDeliveryPersistent(true);
+		prioritizedTemplate.convertAndSend(queue, "long", message -> {
+			message.setStringProperty(JmsRetryInRescheduleTest.TEST_PROPERTY, "long");
+			message.setStringProperty(JmsMessage.STALE_FILTER_KEY_PROPERTY, "long-key");
+			message.setStringProperty(org.apache.activemq.artemis.api.core.Message.HDR_DUPLICATE_DETECTION_ID.toString(), "long-" + System.nanoTime());
+			message.setJMSCorrelationID("long-correlation");
+			message.setJMSType("long-type");
+			message.setLongProperty(ExtendedMessagingMessageListenerAdapter.CURRENT_ASYNC_HOP_PARAMETER, 3L);
+			return message;
+		});
 		listenerContainer.start();
 
 		// The original is acknowledged and its copy scheduled; the permit is free
@@ -400,6 +432,12 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 		Assertions.assertEquals("long", copy.text());
 		Assertions.assertEquals("long", copy.testProperty());
 		Assertions.assertEquals(original.timestamp(), copy.postedAt());
+		Assertions.assertEquals("long-correlation", copy.correlationId());
+		Assertions.assertEquals("long-type", copy.type());
+		Assertions.assertEquals(7, original.priority());
+		Assertions.assertEquals(original.priority(), copy.priority());
+		Assertions.assertEquals(DeliveryMode.PERSISTENT, copy.deliveryMode());
+		Assertions.assertEquals(3L, copy.asyncHop());
 		Assertions.assertEquals(0D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, queue, "reason", "failed"));
 		this.assertQueueEmptyAndNotDeadLettered(queue);
 	}
@@ -414,11 +452,13 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	@Test
 	@DisplayName("A retry in at the threshold follows the broker redelivery as before")
 	public void testShortRetryInRedelivers() throws Exception {
+		Assertions.assertTrue(this.jmsConverterProperties.getRetryInReschedule().getEnabled());
+		Assertions.assertEquals(JmsRetryInRescheduleProperties.DEFAULT_THRESHOLD, this.jmsConverterProperties.getRetryInReschedule().getThreshold());
 		final String group = "redeliver-" + System.nanoTime();
 		final String queue = JmsRetryInRescheduleTest.createQueue("short");
 		final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
 		final DefaultMessageListenerContainer listenerContainer = this.createContainer(group, this.createRegistry(group), queue,
-				new JmsConverterProperties(), message -> {
+				this.jmsConverterProperties, message -> {
 					deliveries.add(Delivery.of(message));
 					if (deliveries.size() == 1) {
 						throw JmsRetryInRescheduleTest.createThrottleFailure(BusinessException.DEFAULT_RETRY_IN);

@@ -43,6 +43,19 @@ The message follows the broker redelivery as before (the adapter rethrows) when:
 
 Non-retriable failures (dropped) are unchanged.
 
+### Bounds
+
+Each copy is a new message with the full broker redelivery budget, and `maximum-reschedules` counts
+reschedules only. So a message runs its handler at most `(maximum-reschedules + 1) ×
+max-delivery-attempts` times (31 × 13 = 403 with the defaults) and lives at most
+`maximum-reschedules × maximum-delay` plus one broker budget per copy (about 6.5 days) when long
+and short failures alternate; about 31 runs over 30 hours (plus one broker budget) when every
+failure is a long retry in. A copy can therefore be handled hours after newer messages: give
+state-replacing messages a stale filter key (the copy keeps the original posted-at). A service
+whose handler makes a billable or customer-visible call before failing with a long retry in, or
+applies order-sensitive state without a stale filter key, should set `enabled=false` or a lower
+`maximum-reschedules`.
+
 ### Sessions
 
 - **Transacted** (the library default for listener containers): the copy and the
