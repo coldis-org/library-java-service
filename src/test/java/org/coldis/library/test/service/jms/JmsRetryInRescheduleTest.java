@@ -29,12 +29,15 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.jms.ConnectionFactoryUnwrapper;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.context.ApplicationContext;
+import org.springframework.jms.config.DefaultJmsListenerContainerFactory;
 import org.springframework.jms.core.JmsTemplate;
 import org.springframework.jms.listener.DefaultMessageListenerContainer;
+import org.springframework.jms.listener.adapter.ListenerExecutionFailedException;
 
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -110,7 +113,7 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 		static Delivery of(
 				final Message message) throws Exception {
 			return new Delivery(System.currentTimeMillis(), message.getIntProperty("JMSXDeliveryCount"),
-					(Long) message.getObjectProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER),
+					(Long) message.getObjectProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER),
 					(Long) message.getObjectProperty(org.apache.activemq.artemis.api.core.Message.HDR_SCHEDULED_DELIVERY_TIME.toString()),
 					(Long) message.getObjectProperty(JmsMessage.STALE_FILTER_POSTED_AT_PROPERTY), message.getJMSTimestamp(),
 					((TextMessage) message).getText(), message.getStringProperty(JmsRetryInRescheduleTest.TEST_PROPERTY));
@@ -129,6 +132,13 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	 */
 	@Autowired
 	private JmsTemplate jmsTemplate;
+
+	/**
+	 * JMS topic template.
+	 */
+	@Autowired
+	@Qualifier("jmsTopicTemplate")
+	private JmsTemplate jmsTopicTemplate;
 
 	/**
 	 * Meter registry.
@@ -372,7 +382,7 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 		// while the copy waits.
 		JmsListenerBulkheadTestSupport.waitUntil(() -> this.getScheduledCount(queue) == 1L, "copy scheduled");
 		Assertions.assertEquals(1, deliveries.size());
-		JmsListenerBulkheadTestSupport.waitUntil(() -> registry.getBulkhead(group).getInFlight() == 0, "permit released");
+		JmsListenerBulkheadTestSupport.waitUntil(() -> registry.getBulkhead(group).getInFlight() == 0, Duration.ofSeconds(1), "permit released");
 		Assertions.assertEquals(1, deliveries.size());
 		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, queue));
 
@@ -471,11 +481,14 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 	public void testTransactedRescheduleIsAtomic() throws Exception {
 		final String queue = JmsRetryInRescheduleTest.createQueue("transacted");
 		final DefaultMessageListenerContainer listenerContainer = this.createContainer("transacted-" + System.nanoTime(), null, queue,
-				JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(1), 30L), message -> {
+				JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(3), 30L), message -> {
 					throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
 				});
 		final ExtendedMessagingMessageListenerAdapter adapter = (ExtendedMessagingMessageListenerAdapter) listenerContainer.getMessageListener();
-		this.send(queue, "transacted", null, null);
+		final JmsTemplate expiringTemplate = new JmsTemplate(this.connectionFactory);
+		expiringTemplate.setExplicitQosEnabled(true);
+		expiringTemplate.setTimeToLive(Duration.ofMinutes(10).toMillis());
+		expiringTemplate.convertAndSend(queue, "transacted");
 		try (Connection connection = ConnectionFactoryUnwrapper.unwrap(this.connectionFactory).createConnection();
 				Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
 				MessageConsumer consumer = session.createConsumer(session.createQueue(queue))) {
@@ -488,7 +501,7 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 			final Message redelivered = consumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
 			Assertions.assertNotNull(redelivered);
 			Assertions.assertEquals(2, redelivered.getIntProperty("JMSXDeliveryCount"));
-			Assertions.assertFalse(redelivered.propertyExists(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER));
+			Assertions.assertFalse(redelivered.propertyExists(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER));
 
 			// Committed: the copy is scheduled and the original gone.
 			adapter.onMessage(redelivered, session);
@@ -496,15 +509,123 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 			Assertions.assertEquals(1L, this.getScheduledCount(queue));
 			final Message copy = consumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
 			Assertions.assertNotNull(copy);
-			Assertions.assertEquals(1L, copy.getLongProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER));
+			Assertions.assertEquals(1L, copy.getLongProperty(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER));
 			Assertions.assertEquals(1, copy.getIntProperty("JMSXDeliveryCount"));
 			Assertions.assertEquals("transacted", ((TextMessage) copy).getText());
+			Assertions.assertTrue(original.getJMSExpiration() > 0);
+			Assertions.assertTrue(Math.abs(copy.getJMSExpiration() - original.getJMSExpiration()) <= TestHelper.SHORT_WAIT,
+					"copy keeps the original expiration");
 			session.commit();
 
 			// No other copy (the rolled back one) comes later.
 			Assertions.assertNull(consumer.receive(TestHelper.REGULAR_WAIT));
 		}
 		this.assertQueueEmptyAndNotDeadLettered(queue);
+	}
+
+	/**
+	 * Tests that a message with a last-value key follows the broker redelivery: a
+	 * delayed copy would replace a newer same-key message still pending.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A message with a last-value key follows the broker redelivery")
+	public void testLastValueMessageRedelivers() throws Exception {
+		final String group = "last-value-" + System.nanoTime();
+		final String queue = JmsRetryInRescheduleTest.createQueue("last-value");
+		final List<Delivery> deliveries = new CopyOnWriteArrayList<>();
+		final DefaultMessageListenerContainer listenerContainer = this.createContainer(group, this.createRegistry(group), queue,
+				JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(1), 30L), message -> {
+					deliveries.add(Delivery.of(message));
+					if (deliveries.size() == 1) {
+						throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
+					}
+				});
+		this.jmsTemplate.convertAndSend(queue, "last-value", message -> {
+			message.setStringProperty(JmsRetryInRescheduleTest.TEST_PROPERTY, "last-value");
+			message.setStringProperty(org.apache.activemq.artemis.api.core.Message.HDR_LAST_VALUE_NAME.toString(), "last-value-key");
+			return message;
+		});
+		listenerContainer.start();
+		JmsRetryInRescheduleTest.assertSettles(deliveries, 2);
+		Assertions.assertEquals(2, deliveries.get(1).deliveryCount());
+		Assertions.assertNull(deliveries.get(1).reschedule());
+		Assertions.assertEquals(0D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, queue));
+		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, queue, "reason", "last-value"));
+		this.assertQueueEmptyAndNotDeadLettered(queue);
+	}
+
+	/**
+	 * Tests that a copy that cannot be sent (here: a closed session) makes the
+	 * adapter rethrow the listener failure, with the send failure as suppressed,
+	 * so the broker redelivers the original.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A copy that cannot be sent rethrows the failure and the broker redelivers the original")
+	public void testFailedCopyRedelivers() throws Exception {
+		final String queue = JmsRetryInRescheduleTest.createQueue("failed");
+		final DefaultMessageListenerContainer listenerContainer = this.createContainer("failed-" + System.nanoTime(), null, queue,
+				JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(1), 30L), message -> {
+					throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
+				});
+		final ExtendedMessagingMessageListenerAdapter adapter = (ExtendedMessagingMessageListenerAdapter) listenerContainer.getMessageListener();
+		this.send(queue, "failed", null, null);
+		try (Connection connection = ConnectionFactoryUnwrapper.unwrap(this.connectionFactory).createConnection();
+				Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+				MessageConsumer consumer = session.createConsumer(session.createQueue(queue))) {
+			connection.start();
+			final Message original = consumer.receive(TestHelper.REGULAR_WAIT);
+			final Session closedSession = connection.createSession(true, Session.SESSION_TRANSACTED);
+			closedSession.close();
+			final ListenerExecutionFailedException failure = Assertions.assertThrows(ListenerExecutionFailedException.class,
+					() -> adapter.onMessage(original, closedSession));
+			Assertions.assertEquals(1, failure.getSuppressed().length);
+			Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, queue, "reason", "failed"));
+			session.rollback();
+			final Message redelivered = consumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
+			Assertions.assertNotNull(redelivered);
+			Assertions.assertEquals(2, redelivered.getIntProperty("JMSXDeliveryCount"));
+			session.commit();
+		}
+		this.assertQueueEmptyAndNotDeadLettered(queue);
+	}
+
+	/**
+	 * Tests that a topic subscription listener is not rescheduled (sending to the
+	 * topic would reach every subscription): the failure is rethrown.
+	 *
+	 * @throws Exception If the test fails.
+	 */
+	@Test
+	@DisplayName("A topic subscription listener is not rescheduled: the failure is rethrown")
+	public void testTopicNotRescheduled() throws Exception {
+		final String topic = JmsRetryInRescheduleTest.createQueue("topic");
+		final JmsConfigurationHelper helper = JmsListenerBulkheadTestSupport.createUnboundedHelper("topic");
+		this.helpers.add(helper);
+		final DefaultJmsListenerContainerFactory factory = JmsListenerBulkheadTestSupport.createFactory(helper,
+				ConnectionFactoryUnwrapper.unwrap(this.connectionFactory), null);
+		factory.setPubSubDomain(true);
+		final DefaultMessageListenerContainer listenerContainer = JmsListenerBulkheadTestSupport.createContainer(factory,
+				JmsListenerBulkheadTestSupport.createEndpoint(topic + "/" + System.nanoTime(), topic, "1", message -> {
+					throw JmsRetryInRescheduleTest.createThrottleFailure(JmsRetryInRescheduleTest.LONG_RETRY_IN);
+				}, JmsRetryInRescheduleTest.createProperties(Duration.ofSeconds(1), Duration.ofSeconds(1), 30L), this.meterRegistry, null));
+		this.listenerContainers.add(listenerContainer);
+		final ExtendedMessagingMessageListenerAdapter adapter = (ExtendedMessagingMessageListenerAdapter) listenerContainer.getMessageListener();
+		try (Connection connection = ConnectionFactoryUnwrapper.unwrap(this.connectionFactory).createConnection();
+				Session session = connection.createSession(true, Session.SESSION_TRANSACTED);
+				MessageConsumer consumer = session.createConsumer(session.createTopic(topic))) {
+			connection.start();
+			this.jmsTopicTemplate.convertAndSend(topic, "topic");
+			final Message original = consumer.receive(JmsListenerBulkheadTestSupport.WAIT.toMillis());
+			Assertions.assertNotNull(original);
+			Assertions.assertThrows(ListenerExecutionFailedException.class, () -> adapter.onMessage(original, session));
+			session.commit();
+		}
+		Assertions.assertEquals(1D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_SKIPPED_METRIC, topic, "reason", "not-a-queue"));
+		Assertions.assertEquals(0D, this.getCount(ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULED_METRIC, topic));
 	}
 
 	/**
@@ -537,8 +658,8 @@ public class JmsRetryInRescheduleTest extends ContainerTestHelper {
 			Assertions.assertNotNull(secondDelivery);
 			secondDelivery.acknowledge();
 			Assertions.assertEquals(Set.of(0L, 1L),
-					Set.of(JmsMessageHelper.getLongProperty(firstDelivery, ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER, 0L),
-							JmsMessageHelper.getLongProperty(secondDelivery, ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_PARAMETER, 0L)));
+					Set.of(JmsMessageHelper.getLongProperty(firstDelivery, ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER, 0L),
+							JmsMessageHelper.getLongProperty(secondDelivery, ExtendedMessagingMessageListenerAdapter.RETRY_IN_RESCHEDULE_COUNT_PARAMETER, 0L)));
 			Assertions.assertNull(consumer.receive(TestHelper.REGULAR_WAIT));
 		}
 		this.assertQueueEmptyAndNotDeadLettered(queue);

@@ -137,14 +137,14 @@ public class JmsRetryInRescheduleProperties {
 	}
 
 	/**
-	 * If a failure with a retry in is rescheduled: enabled, with a positive
+	 * If a failure with a retry in should be rescheduled: enabled, with a positive
 	 * maximum delay and at least one reschedule allowed, and the retry in above
 	 * the threshold.
 	 *
 	 * @param  retryIn Retry in of the failure (may be null).
-	 * @return         If the failure is rescheduled.
+	 * @return         If the failure should be rescheduled.
 	 */
-	public boolean isRescheduled(
+	public boolean shouldReschedule(
 			final Duration retryIn) {
 		return this.getEnabled() && (retryIn != null) && (retryIn.compareTo(this.getThreshold()) > 0) && this.getMaximumDelay().isPositive()
 				&& (this.getMaximumReschedules() > 0);

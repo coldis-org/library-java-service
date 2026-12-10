@@ -19,7 +19,7 @@ When the handler fails with a retriable exception whose retry in is **above** `t
 1. A copy of the message (body, properties, correlation id, reply-to, type, delivery mode,
    priority and expiration) is sent, in the listener session, to the queue the listener consumes,
    with a scheduled delivery after the smaller of the retry in and `maximum-delay`, and the
-   `retryInReschedule` property one higher (absent on the original: 0).
+   `retryInRescheduleCount` property one higher (absent on the original: 0).
 2. The adapter returns normally, so the container acknowledges (or commits) the original.
 
 The copy is a new message: its `JMSXDeliveryCount` starts at 1, so the broker redelivery attempts
@@ -32,7 +32,10 @@ The message follows the broker redelivery as before (the adapter rethrows) when:
 
 - the retry in is at or below `threshold` (the core default retry in, 30 s, with the default
   threshold), or absent;
-- the message was already rescheduled `maximum-reschedules` times;
+- the message was already rescheduled `maximum-reschedules` times (a missing or negative
+  `retryInRescheduleCount` counts as none);
+- the message has a last-value key (`_AMQ_LVQ_NAME`, e.g. batch resumes): a delayed copy would
+  replace a newer same-key message still pending when it arrives, losing the newer one;
 - the listener consumes a topic subscription (sending to the topic would reach every
   subscription);
 - the copy cannot be sent (the failure is added to the listener exception as suppressed and
@@ -48,11 +51,6 @@ Non-retriable failures (dropped) are unchanged.
 - **Non-transacted** (`AUTO_ACKNOWLEDGE`, `CLIENT_ACKNOWLEDGE`, `DUPS_OK_ACKNOWLEDGE`): the copy
   is sent before the container acknowledges the original. A crash between the two delivers the
   message twice (the original redelivered and the copy), never zero times.
-
-### Last-value queues
-
-The copy keeps the last-value key. When its scheduled delivery comes, it replaces a same-key
-message still pending on a last-value queue, as any message sent at that time would.
 
 ## Properties
 
@@ -70,7 +68,7 @@ Prefix `org.coldis.library.service.jms.retry-in-reschedule`. Read on every failu
 | Metric | Type | Tags | Meaning |
 |---|---|---|---|
 | `jms.listener.retry.in.rescheduled` | counter | `destination` | Copies sent with a scheduled delivery, counted once sent (in a transacted session, before the commit). |
-| `jms.listener.retry.in.reschedule.skipped` | counter | `destination`, `reason` = `maximum-reschedules`, `not-a-queue` or `failed` | Failures with a retry in above the threshold that followed the broker redelivery instead. |
+| `jms.listener.retry.in.reschedule.skipped` | counter | `destination`, `reason` = `maximum-reschedules`, `last-value`, `not-a-queue` or `failed` | Failures with a retry in above the threshold that followed the broker redelivery instead. |
 
 `destination` is the address of the received message, as in `jms.listener.messages.dropped`.
 Reschedules log one INFO line, and skipped reschedules one WARN line, at most once a minute per

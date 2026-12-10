@@ -174,8 +174,8 @@ public class JmsMessageHelper {
 	}
 
 	/**
-	 * Copies a message (body, portable headers and properties), but some
-	 * properties.
+	 * Copies a message (body, portable headers and properties), except the given
+	 * excluded properties.
 	 *
 	 * @param  session            Session to create the new message.
 	 * @param  sourceMessage      Source message.
