@@ -60,7 +60,8 @@ the migration for services that relied on the old thread cap:
 
 The startup fails (`IllegalArgumentException` naming the property) when the
 bulkhead is enabled and: a group's reserved permits leave no shared permit
-(`sum(reserved) >= max-in-flight`, or reservations on a group whose multiplier is 0); a
+(`sum(reserved) >= max-in-flight` set explicitly, or reservations on a group whose multiplier is 0;
+a per-CPU limit below `sum(reserved) + 1` is raised to it, with a WARN); a
 destination or factory is in two reservations of a group; a factory is in two
 groups; `permits < 1`; `max-wait-deliveries < 1`; `max-wait` is negative;
 `groups.default` is used; the top-level `factories` is set; or, with
@@ -213,7 +214,8 @@ before once their tasks run idle.
   competes for shared permits in arrival order. An idle reserved permit is
   never lent.
 - **The limit is never below** the reserved permits plus one; a lower value is
-  raised to it, with a WARN.
+  raised to it, with a WARN. Only an explicit `max-in-flight` below it fails the
+  startup, so a small instance does not fail on a per-CPU limit.
 
 ### Stop, shutdown and failures
 
