@@ -216,8 +216,9 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 
 	/**
 	 * Validates the reservations of a group: at least one permit each, a
-	 * destination or factory in only one reservation, and at least one shared
-	 * permit left.
+	 * destination or factory in only one reservation, and a limited group with
+	 * at least one shared permit left under an explicit {@code max-in-flight}
+	 * (a per-CPU limit is raised to the reserved permits plus one).
 	 *
 	 * @param group           Group.
 	 * @param groupProperties Group properties.
@@ -246,7 +247,10 @@ public class JmsListenerBulkheadRegistry implements DisposableBean {
 			}
 		}
 		final Integer maxInFlight = groupProperties.getActualMaxInFlight();
-		JmsListenerBulkheadRegistry.require((totalReservedPermits == 0) || ((maxInFlight != null) && (totalReservedPermits < maxInFlight)),
+		// A per-CPU limit below the reservations is raised by the bulkhead (with a warning); an explicit one is rejected.
+		final boolean isExplicitMaxInFlight = (groupProperties.getMaxInFlight() != null) && (groupProperties.getMaxInFlight() > 0);
+		JmsListenerBulkheadRegistry.require(
+				(totalReservedPermits == 0) || ((maxInFlight != null) && (!isExplicitMaxInFlight || (totalReservedPermits < maxInFlight))),
 				groupPrefix + ".reserved.*.permits (" + totalReservedPermits + ") must be below " + groupPrefix + ".max-in-flight (" + maxInFlight
 						+ "), leaving at least one shared permit.");
 	}

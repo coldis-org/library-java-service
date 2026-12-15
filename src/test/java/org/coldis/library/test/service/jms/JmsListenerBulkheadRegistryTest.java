@@ -201,7 +201,7 @@ public class JmsListenerBulkheadRegistryTest {
 	 * Tests that the CPU multiplier wins over the fixed limit.
 	 */
 	@Test
-	@DisplayName("max-in-flight wins over max-in-flight-cpu-multiplier; the multiplier alone is per CPU of the CPU source")
+	@DisplayName("max-in-flight wins over max-in-flight-cpu-multiplier; the multiplier alone is per CPU of the CPU source, raised to the reserved permits plus one")
 	public void testCpuMultiplier() {
 		this.contextRunner.withPropertyValues(JmsListenerBulkheadRegistryTest.PREFIX + "enabled=true", JmsListenerBulkheadRegistryTest.PREFIX + "max-in-flight=1000",
 				JmsListenerBulkheadRegistryTest.PREFIX + "max-in-flight-cpu-multiplier=0.5").run(context -> {
@@ -211,6 +211,14 @@ public class JmsListenerBulkheadRegistryTest {
 		this.contextRunner.withPropertyValues(JmsListenerBulkheadRegistryTest.PREFIX + "enabled=true",
 				JmsListenerBulkheadRegistryTest.PREFIX + "max-in-flight-cpu-multiplier=0.5").run(context -> {
 					Assertions.assertEquals((int) Math.ceil(CpuLimits.getDefault().getCpus() * 0.5),
+							context.getBean(JmsListenerBulkheadRegistry.class).getBulkhead(JmsListenerBulkheadProperties.DEFAULT_GROUP).getMaxInFlight());
+				});
+		// A per-CPU limit (1 here) below the reserved permits starts with the reserved permits plus one.
+		this.contextRunner.withPropertyValues(JmsListenerBulkheadRegistryTest.PREFIX + "enabled=true",
+				JmsListenerBulkheadRegistryTest.PREFIX + "max-in-flight-cpu-multiplier=0.0001", JmsListenerBulkheadRegistryTest.PREFIX + "reserved.critical.permits=5",
+				JmsListenerBulkheadRegistryTest.PREFIX + "reserved.critical.destinations=queue").run(context -> {
+					Assertions.assertNull(context.getStartupFailure());
+					Assertions.assertEquals(6,
 							context.getBean(JmsListenerBulkheadRegistry.class).getBulkhead(JmsListenerBulkheadProperties.DEFAULT_GROUP).getMaxInFlight());
 				});
 	}
